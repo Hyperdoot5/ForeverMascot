@@ -1,0 +1,23 @@
+package-as: ForeverMascot
+ignore:
+  - tools
+  - SOURCE.md
+  - docs
+  - .github
+  - .git
+  - .gitignore
+  - .gitattributes
+  - .pkgmeta
+  - CLAUDE.md
+  - AGENTS.md
+  - HANDOFF.md
+  - RELEASE_CHECKLIST.md
+  - SavedVariables
+  - .env
+  - .venv
+  - __pycache__
+  - .superpowers
+  - .release
+manual-changelog:
+  filename: CHANGELOG.md
+  markup-type: markdown

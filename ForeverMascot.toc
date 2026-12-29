@@ -1,0 +1,18 @@
+## Interface: 16001
+## Title: Forever Mascot
+## Notes: A little mascot for your screen that reacts to what you do: level-ups, loot, quests, deaths, emotes and more. Azeroth companion catalogue, discovery and custom choices. /mascot
+## Author: Hyperdoot5
+## Version: 0.4.0-beta17
+## SavedVariables: ForeverMascotDB
+## IconTexture: Interface\AddOns\ForeverMascot\media\icon.tga
+
+Art.lua
+Collection.lua
+Core.lua
+Custom.lua
+History.lua
+Figure.lua
+Stage.lua
+Events.lua
+Friends.lua
+Options.lua
