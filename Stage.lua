@@ -771,6 +771,7 @@ end
 local pokes = {}
 
 local function pet()
+    if ns.PlayMascotSound then ns.PlayMascotSound("pet") end
     local now = GetTime()
     while pokes[1] and now - pokes[1] > 4 do table.remove(pokes, 1) end
     pokes[#pokes + 1] = now

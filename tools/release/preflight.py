@@ -39,7 +39,18 @@ def package(tag,output):
         b=p.read_bytes();check(len(b)>=18,f"Truncated {p.name}")
         w,h=struct.unpack_from("<HH",b,12)
         check(b[:3]==b"\x00\x00\x02" and b[16]==32 and w>0 and h>0 and len(b)==18+w*h*4,f"Invalid TGA: {p.name}")
-    fs=[toc_file,*(ROOT/x for x in lua),*media,ROOT/"README.md",ROOT/"CHANGELOG.md"]
+    sounds=[]
+    if "Sounds.lua" in lua:
+        sound_root=ROOT/"sounds"
+        check(sound_root.is_dir() and not sound_root.is_symlink(),"Missing sound folder")
+        sounds=sorted(sound_root.iterdir())
+        check({p.name for p in sounds}=={"pet.ogg","wake.ogg","discovery.ogg","level.ogg"},"Unexpected sound names")
+        for p in sounds:
+            check(p.is_file() and not p.is_symlink(),"Invalid sound member")
+            b=p.read_bytes()
+            check(100< len(b)<30000 and b.startswith(b"OggS") and b"\x01vorbis" in b[:2048],f"Invalid Vorbis asset {p.name}")
+        check("sounds" not in ignored,"Audio assets excluded by package metadata")
+    fs=[toc_file,*(ROOT/x for x in lua),*media,*sounds,ROOT/"README.md",ROOT/"CHANGELOG.md"]
     if (ROOT/"LICENSE").exists():fs.append(ROOT/"LICENSE")
     contents={}
     for p in fs:
@@ -58,7 +69,7 @@ def package(tag,output):
         check(z.testzip() is None and sorted(z.namelist())==sorted(contents),"ZIP integrity or file manifest mismatch")
         for n,b in contents.items():check(z.read(n)==b,f"ZIP member mismatch: {n}")
     print(f"Local archive: {output}\nVersion: {version}; tag text: {tag}; Interface: {meta['Interface']}; game: forever")
-    print(f"Verified {len(contents)} files, {len(media)} TGA textures, {len(lua)} TOC Lua files; runtime allowlist only.")
+    print(f"Verified {len(contents)} files, {len(media)} TGA textures, {len(sounds)} Ogg/Vorbis SFX, {len(lua)} TOC Lua files; runtime allowlist only.")
     print("Root members:",", ".join(sorted(n for n in contents if n.count("/")==1)))
     print("ZIP bytes:",output.stat().st_size)
     print("SHA-256:",hashlib.sha256(output.read_bytes()).hexdigest())

@@ -136,7 +136,7 @@ local function finish(scan)
     elseif scan.manual then ns.Print("No additional past discoveries could be verified. Unconfirmed mascots unlock on your next visit.") end
 end
 local function run(scan,pass)
-    if active~=scan then return end
+    if active~=scan or ns.MascotMode()=="free" then return end
     local tasks={}
     local old=ns.db.discoveryEvidence
     for id in pairs(old.maps) do addEvidence(scan,id,nil,"map") end
@@ -160,7 +160,7 @@ local function run(scan,pass)
     end
     local index=1
     local function batch()
-        if active~=scan then return end
+        if active~=scan or ns.MascotMode()=="free" then return end
         -- At most three zone queries OR one dungeon group per batch. No OnUpdate or indefinite scan.
         local count=0
         while index<=#tasks and count<3 do
@@ -176,8 +176,15 @@ local function run(scan,pass)
     end
     batch()
 end
+function ns.CancelPastDiscoveryScan()
+    active=nil
+end
 function ns.CheckPastDiscoveries(manual)
     if not ns.db then return end
+    if ns.MascotMode()=="free" then
+        if manual then ns.Print("Past discovery credit is paused in Free mode.") end
+        return
+    end
     if active then if manual then ns.Print("Past discovery check already in progress.") end;return end
     if started and not manual then return end
     started=true

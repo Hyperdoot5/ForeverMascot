@@ -63,6 +63,8 @@ local DEFAULTS = {
     strollLeft = 0, strollRight = 100, strollBottom = 0, strollTop = 100,
     strollSpeed = ns.STROLL_SPEED_DEFAULT, mascotLayer = "MEDIUM",
     friends = true, nickname = "", personality = "classic", activities = true, social = false, journalEnabled = true,
+    mascotMode = "progression",
+    soundEnabled=false, soundPet=true, soundWake=true, soundDiscovery=true, soundLevel=true,
 }
 
 ns.PERSONALITIES = {
@@ -157,6 +159,9 @@ local function appearanceCopy(from)
     if not ns.Skin(result.skin) and not ns.IsCustomKey(result.skin) then result.skin = "nib" end
     if not ns.Color(result.color) then result.color = "own" end
     if not ns.CanChoose(result.hat) then result.hat = "none" end
+    if type(from.freeSkin)=="string" and (ns.Skin(from.freeSkin) or ns.IsCustomKey(from.freeSkin)) then
+        result.freeSkin=from.freeSkin
+    end
     result.nicknames=nameMapCopy(from.nicknames)
     if type(from.nicknames)~="table" then
         local name,key=ns.CleanName(from.nickname),nicknameKey(result.skin)
@@ -172,11 +177,23 @@ local function selectedProfile()
     local p = characterKey and ns.db.characterProfiles[characterKey]
     if type(p) == "table" and p.enabled == true then return p end
 end
+function ns.MascotMode()
+    return ns.db and ns.db.mascotMode=="free" and "free" or "progression"
+end
 function ns.Get(key)
     local p = APPEARANCE[key] and selectedProfile()
+    if key=="skin" and ns.MascotMode()=="free" then
+        local profile=p or ns.db
+        local skin=ns.Skin(profile.freeSkin)
+        local free=skin and (skin.duplicateOf or skin.key)
+        if free and ns.CanSelectSkin(free) then return free end
+        local earned=ns.Skin(profile.skin)
+        local fallback=earned and (earned.duplicateOf or earned.key)
+        return fallback and ns.Unlocked("skin",fallback) and fallback or "nib"
+    end
     if key=="nickname" then
         local profile=p or ns.db
-        local keyForName=nicknameKey(profile.skin)
+        local keyForName=nicknameKey(ns.Get("skin"))
         return keyForName and profile.nicknames and profile.nicknames[keyForName] or ""
     end
     if p then return type(p[key]) == "string" and p[key] or DEFAULTS[key] end
@@ -253,7 +270,9 @@ end
 function ns.CopyAccountAppearance()
     local p = selectedProfile()
     if not p then return false end
-    for key, value in pairs(appearanceCopy(ns.db)) do p[key] = value end
+    local copied=appearanceCopy(ns.db)
+    p.freeSkin=copied.freeSkin
+    for key, value in pairs(copied) do p[key] = value end
     appearanceChanged()
     return true
 end
@@ -297,6 +316,7 @@ local function initJournal(db)
     db.schema = 3
 end
 function ns.CheckRewards()
+    if ns.MascotMode()=="free" then return end
     for key, reward in pairs(ns.REWARDS) do
         if ns.db.totals[reward.event] >= reward.count or (reward.level and ns.Level() >= reward.level) then
             ns.db.earned[key] = true
@@ -311,6 +331,7 @@ function ns.JournalTitle(entry)
     return skin and ("Discovered " .. skin.title) or ns.ADVENTURES[entry.kind]
 end
 function ns.Record(kind, skin, reason)
+    if ns.MascotMode()=="free" then return end
     local hasSkin=kind=="discovery" or kind=="historical"
     if not ns.ADVENTURES[kind] or (hasSkin and not ns.DISCOVERIES[skin])
         or (kind=="historical" and not ns.HISTORY_REASONS[reason]) then return end
@@ -333,6 +354,8 @@ function ns.InitDB()
     for key, value in pairs(DEFAULTS) do
         if type(db[key]) ~= type(value) then db[key] = value end
     end
+    if db.mascotMode~="progression" and db.mascotMode~="free" then db.mascotMode="progression" end
+    if type(db.freeSkin)~="string" then db.freeSkin=nil end
     if not ns.CanChoose(db.hat) then db.hat = "none" end -- an extra from an older version
     db.size = ns.ClampSize(db.size)
     initStroll(db)
@@ -352,6 +375,7 @@ function ns.InitDB()
     for _,profile in pairs(db.characterProfiles) do
         if type(profile)=="table" then
             if type(profile.skin)~="string" then profile.skin=db.skin end
+            if type(profile.freeSkin)~="string" then profile.freeSkin=nil end
             initNicknames(profile)
         end
     end
@@ -412,6 +436,13 @@ function ns.Unlocked(kind, key)
     if kind == "hat" and ns.REWARDS[key] then return ns.db.earned[key] == true end
     return ns.Level() >= ns.NeedsLevel(kind, key)
 end
+-- Availability is separate from earned truth. Free never changes discoveredMascots.
+function ns.CanSelectSkin(key)
+    if ns.Unlocked("skin",key) then return true end
+    local skin=ns.Skin(key)
+    return ns.MascotMode()=="free" and skin~=nil and not skin.duplicateOf
+        and skin.collection~="Custom Mascots" and ns.DISCOVERIES[key]~=nil
+end
 function ns.UnlockRequirement(kind, key)
     if kind == "skin" then return ns.DISCOVERIES[key] and ns.DISCOVERIES[key].clue or "" end
     if kind == "hat" and ns.REWARDS[key] then return ns.REWARDS[key].requirement end
@@ -458,7 +489,7 @@ end
 function ns.Look()
     local skin, color, hat = ns.Get("skin"), ns.Get("color"), ns.Get("hat")
     local info = ns.Skin(skin); if info and info.duplicateOf then skin=info.duplicateOf end
-    skin = ns.Unlocked("skin", skin) and skin or "nib"
+    skin = ns.CanSelectSkin(skin) and skin or "nib"
     color = ns.Color(color) and ns.Unlocked("color", color) and color or "own"
     hat = ns.HATS[hat] and ns.Unlocked("hat", hat) and hat or nil
     if ns.IsNativeSkin(ns.Skin(skin)) then return skin, "own", nil, ns.HolidayHat() end -- native model keeps its appearance; seasonal badge is local
@@ -505,7 +536,8 @@ function ns.React(note)
     return true
 end
 
-function ns.Gain(xp)
+function ns.Gain(xp,quiet)
+    if ns.MascotMode()=="free" then return end
     local before = ns.Level()
     ns.db.xp = math.min(ns.db.xp + xp, ns.XPFor(ns.MAX_LEVEL))
     local level = ns.Level()
@@ -514,6 +546,7 @@ function ns.Gain(xp)
         if ns.UpdateOptions then ns.UpdateOptions() end
         return
     end
+    if not quiet and ns.PlayMascotSound then ns.PlayMascotSound("level") end
     local note = { kind = "grown", rank = 3, seconds = 7, pose = "happy", title = ("%s is level %d!"):format(ns.Name(), level),
         line = "Unlocked " .. ns.UnlockTitle(level) }
     if ns.note and GetTime() < ns.note.ends then ns.later = note else ns.React(note) end
@@ -539,7 +572,33 @@ end
 
 -- ---------------------------------------------------------------- changing settings
 
+function ns.SetMascotMode(mode)
+    if mode~="progression" and mode~="free" then return false end
+    if ns.MascotMode()==mode then return true end
+    if ns.CloseCataloguePreview then ns.CloseCataloguePreview() end
+    if ns.CloseWardrobePreview then ns.CloseWardrobePreview() end
+    if ns.CancelPastDiscoveryScan then ns.CancelPastDiscoveryScan() end
+    if ns.CancelDiscoveryRetry then ns.CancelDiscoveryRetry() end
+    ns.db.mascotMode=mode
+    appearanceChanged()
+    if mode=="free" then
+        ns.Print("Free mode: choose curated mascots immediately. Earned XP and discoveries are paused.")
+    else
+        ns.Print("Progression mode restored. Showing "..ns.MascotLabel((ns.Look()))..". Earned progress is unchanged.")
+    end
+    if ns.UpdateOptions then ns.UpdateOptions() end
+    return true
+end
+
 function ns.Set(key, value)
+    if key=="mascotMode" then return ns.SetMascotMode(value) end
+    if key=="soundEnabled" or key=="soundPet" or key=="soundWake" or key=="soundDiscovery" or key=="soundLevel" then
+        if type(value)~="boolean" then return false end
+        ns.db[key]=value
+        if ns.SoundSettingChanged then ns.SoundSettingChanged(key,value) end
+        if ns.UpdateOptions then ns.UpdateOptions() end
+        return true
+    end
     if key == "perch" and not ns.GetPlacement(value) then return false end
     if key=="strollInterval" then value=boundedNumber(value,30,900,270)
     elseif key=="strollRadius" then value=boundedNumber(value,60,500,180)
@@ -553,15 +612,17 @@ function ns.Set(key, value)
         if key=="strollLeft" or key=="strollBottom" then value=math.min(value,opposite[key]) else value=math.max(value,opposite[key]) end
     end
     if key == "size" then value = ns.ClampSize(value); if value == ns.db.size then return end end
-    if key == "skin" and not ns.Unlocked("skin", value) then return false end
+    if key == "skin" and not ns.CanSelectSkin(value) then return false end
     local target = APPEARANCE[key] and selectedProfile() or ns.db
     if key=="nickname" then
-        local skinKey=nicknameKey(target.skin)
+        local skinKey=nicknameKey(ns.Get("skin"))
         if not skinKey then return false end
         value=ns.CleanName(value)
         target.nicknames=target.nicknames or {}
         target.nicknames[skinKey]=value~="" and value or nil
         syncNickname(target)
+    elseif key=="skin" and ns.MascotMode()=="free" then
+        target.freeSkin=value
     else
         target[key] = value
         if key=="skin" then syncNickname(target) end
@@ -573,6 +634,7 @@ function ns.Set(key, value)
 end
 
 function ns.SetHidden(hidden)
+    if hidden and ns.StopMascotSound then ns.StopMascotSound() end
     ns.Set("hidden", hidden)
     if hidden then ns.Print("hidden. /mascot show brings it back.") end
 end

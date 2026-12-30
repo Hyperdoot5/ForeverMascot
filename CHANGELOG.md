@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.4.0-beta23] - 2026-12-29
+- The owned right-click short menu is compact again: one 220 × 273 UI-unit list with 20-unit rows and all currently available top-level actions visible at once. The title doubles as a drag handle; Back remains available in nested lists, and unusually long submenus scroll one row at a time instead of flipping pages. Detailed settings pickers retain their existing larger layout.
+- Retains beta22 draggable, remembered normalized menu position and clamp-to-screen behavior, and beta21 controller-safe independent owned menu path in gamepad/unknown modes. Known mouse-mode native menus and stock controller Settings navigation are unchanged.
+- Public beta for WoW: Forever 1.60.1 (interface 16001). All 199 offline Lua 5.1 tests passed, including root action reachability, long-list scrolling, position persistence and controller isolation. Beta22 was live-tested with no errors, including controller navigation and remembered drag position; beta23-specific live results and broader UI/addon combinations are not yet confirmed.
+
+## [0.4.0-beta22] - 2026-12-29
+- Owned menu opens beside the mascot initially, can be dragged by its title, remembers validated normalized screen position and clamps to fit. Confirmed in live testing with controller navigation and no reported errors.
+
+## [0.4.0-beta21] - 2026-12-29
+- Controller/unknown UI mode uses independently owned mouse menus for mascot, appearance and catalogue location pickers, avoiding the native menu lifecycle that was producing protected-action errors. Standard native AddOns settings remain controller-navigable; detailed mouse panels do not force native navigation.
+
+## [0.4.0-beta20] - 2026-12-29
+- Wardrobe previews display locked colors and accessories without equipping, unlocking, changing saved selections or sending party messages. Native mascots use a labelled illustrated sample where cosmetics cannot be applied to their models. Previews close on combat or leaving the page and stay silent.
+
+## [0.4.0-beta19] - 2026-12-28
+- Optional original short nonmusical mascot sounds for petting, confirmed wake, actual discovery, and earned mascot level-up. Master starts off; individual toggles and explicit test buttons in native Mascot sounds settings. Uses the existing game Effects (SFX) channel, with fixed modest level, shared and per-event cooldowns. No sound setting changes, external recordings, music, or game audio copied.
+- Silent on initial loading and historical credits, in combat, on catalogue/reaction previews, when hidden, and for progression awards that never occur in Free mode. Pet/wake may still play in Free mode if enabled. No animation-loop audio; only real events and explicit tests.
+- The gamepad/unknown mode native short-menu Settings entry is now informational and disabled (no callback). Use Game menu > Options > AddOns > Forever Mascot. Mouse-only settings shortcut remains available outside combat, and all standard native settings pages remain. This removes the exact reported actionable Settings response but does not guarantee native menu interactions are universally free of taint.
+- Private local test candidate. Live client playback, controller menu handling and beta18 features require verification.
+## [0.4.0-beta18] - 2026-12-28
+- Default Progression mode uses earned mascot discoveries. Optional Free mode immediately enables curated mascots while pausing XP, journal awards, and discovery credit. Your previous earned selection remains separate; account and character Free selections persist independently. Returning to Progression restores the prior eligible look without granting a discovery.
+- Native Settings and the existing short menu include mode controls. Catalogue rows distinguish earned choices from Free-mode availability and retain real discovery requirements; earned colors and hats remain earned.
+- A local-only catalogue Preview lets you view curated mascots (including locked), try animations, sprite colors and accessories, and see actual unlock requirements. Native models keep their own appearance. It never equips, shares, records or unlocks; close the preview, navigate away or enter combat to cancel it. No protected input or native Settings transition added.
+- Local beta candidate; public beta17 remains unchanged. Live testing required.
 ## [0.4.0-beta17] - 2026-12-28
 - Restore the complete native Settings category tree and native menus in all interface modes, so standard controller navigation is available again. All beta15 stroll, route, layering and display settings remain.
 - Only avoid addon-triggered Settings.OpenToCategory when gamepad UI is enabled or its status is unavailable. /mascot, shortcut Settings and page buttons print the native navigation path in those modes; mouse navigation remains unchanged.

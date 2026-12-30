@@ -1,8 +1,9 @@
--- Right-click quick menu and settings: game menu > Options > AddOns > Forever Mascot.
+-- Stock native settings plus mouse-oriented detailed settings (/mascot settings).
 local _, ns = ...
 
 local category, catalogueCategory, wardrobeCategory, displayCategory, customCategory, catalogueFrame, locationsCategory, movementCategory
-local reactionCategory, adventureCategory, movementReturn
+local reactionCategory, adventureCategory, soundCategory, movementReturn
+local detailFrame,detailContent
 local pages = {}
 
 local LOOT = {
@@ -17,10 +18,359 @@ end
 
 -- ---------------------------------------------------------------- the menu
 
+-- Native menu responses can taint the client's gamepad close path, even
+-- when our callback only tells the user how to open Settings. Avoid that
+-- specific response in gamepad/unknown mode; leave standard menus intact.
+local function knownMouseMode()
+    if not InputUtil or type(InputUtil.IsGamepadUIEnabled)~="function" then return false end
+    local ok,value=pcall(InputUtil.IsGamepadUIEnabled)
+    return ok and ns.Readable(value) and value==false
+end
+local function allowSettingsShortcut()
+    return knownMouseMode() and not ns.fighting and not (InCombatLockdown and InCombatLockdown())
+end
+
+-- Stock native Settings itself is safe in the live gamepad test, but the
+-- Blizzard MenuUtil close/binding lifecycle is not. In gamepad or unreadable
+-- mode all three popup sources share this plain owned mouse menu, with
+-- navigation state held locally and no native menu/focus/input methods.
+local ownedMenu,menuOwner,menuStack,lastMenuPosition
+local MENU_ROWS,MENU_WIDTH,MENU_HEIGHT,MENU_MARGIN=9,382,390,8
+-- The old native context menu used content-measured width, 20-unit rows and
+-- 6/7-unit top/bottom inset. Keep that compact density without native lifecycle.
+local SHORT_ROWS,SHORT_WIDTH,SHORT_HEIGHT=12,220,273
+local function finite(value)
+    return ns.Readable(value) and type(value)=="number" and value==value and value~=math.huge and value~=-math.huge
+end
+local function frameNumber(frame,method)
+    if not frame or type(frame[method])~="function" then return nil end
+    local ok,v=pcall(frame[method],frame)
+    if ok and finite(v) then return v end
+end
+local function center(frame)
+    if not frame or type(frame.GetCenter)~="function" then return nil end
+    local ok,x,y=pcall(frame.GetCenter,frame)
+    if ok and finite(x) and finite(y) then return x,y end
+end
+local function cleanMenuPosition(value)
+    if ns.Readable(value) and type(value)=="table" and finite(value.x) and finite(value.y)
+        and value.x>=0 and value.x<=1 and value.y>=0 and value.y<=1 then
+        return {x=value.x,y=value.y}
+    end
+end
+local function menuGeometry(panel,fit)
+    local w,h,parentScale=frameNumber(UIParent,"GetWidth"),frameNumber(UIParent,"GetHeight"),frameNumber(UIParent,"GetEffectiveScale")
+    if not w or not h or not parentScale or w<=2*MENU_MARGIN or h<=2*MENU_MARGIN or parentScale<=0 then return nil end
+    if fit and type(panel.SetScale)=="function" then
+        -- Fit even a small UIParent without altering game display settings.
+        panel:SetScale(math.min(1,(w-2*MENU_MARGIN)/panel.menuWidth,(h-2*MENU_MARGIN)/panel.menuHeight))
+    end
+    local scale=frameNumber(panel,"GetEffectiveScale")
+    if not scale or scale<=0 then return nil end
+    local cx,cy=center(UIParent)
+    local ratio=scale/parentScale
+    if not finite(ratio) or ratio<=0 then return nil end
+    return {w=w,h=h,scale=parentScale,ratio=ratio,ox=cx and cx-w/2 or 0,oy=cy and cy-h/2 or 0,
+        halfW=panel.menuWidth*ratio/2,halfH=panel.menuHeight*ratio/2}
+end
+local function relativeCenter(frame,g)
+    local x,y=center(frame)
+    local scale=frameNumber(frame,"GetEffectiveScale")
+    if not x or not y or not scale or scale<=0 then return nil end
+    local rx,ry=x*scale/g.scale-g.ox,y*scale/g.scale-g.oy
+    if finite(rx) and finite(ry) then return rx,ry end
+end
+local function clampCenter(value,length,half)
+    local low,high=half+MENU_MARGIN,length-half-MENU_MARGIN
+    if low>high then return length/2 end
+    return math.max(low,math.min(high,value))
+end
+local function anchorMenu(panel,g,x,y)
+    x=clampCenter(x,g.w,g.halfW);y=clampCenter(y,g.h,g.halfH)
+    panel:ClearAllPoints()
+    -- SetPoint offsets are in the owned frame's scaled units.
+    panel:SetPoint("CENTER",UIParent,"BOTTOMLEFT",x/g.ratio,y/g.ratio)
+    lastMenuPosition={x=x/g.w,y=y/g.h}
+end
+local function positionMenu(panel,owner)
+    lastMenuPosition=nil
+    local g=menuGeometry(panel,true)
+    if not g then
+        if type(panel.SetScale)=="function" then panel:SetScale(1) end
+        panel:ClearAllPoints();panel:SetPoint("CENTER",UIParent,"CENTER");return
+    end
+    local saved=cleanMenuPosition(ns.db.ownedMenuPosition)
+    if not saved then ns.db.ownedMenuPosition=nil end
+    if saved then anchorMenu(panel,g,saved.x*g.w,saved.y*g.h);return end
+    -- First use opens beside the actual owned anchor, not screen center.
+    -- Choose right if it fits; otherwise left, then clamp all four edges.
+    local x,y=relativeCenter(owner,g)
+    local width,scale=frameNumber(owner,"GetWidth"),frameNumber(owner,"GetEffectiveScale")
+    if not x or not y or not width or not scale or width<0 or scale<=0 then
+        anchorMenu(panel,g,g.w/2,g.h/2);return
+    end
+    local distance=width*scale/g.scale/2+12+g.halfW
+    local target=x+distance
+    if target+g.halfW>g.w-MENU_MARGIN then target=x-distance end
+    anchorMenu(panel,g,target,y)
+end
+local function saveMenuPosition(panel)
+    if panel.dragging then
+        panel.dragging=false;panel:StopMovingOrSizing()
+    end
+    local g=menuGeometry(panel,false)
+    if g then
+        local x,y=relativeCenter(panel,g)
+        if x and y then anchorMenu(panel,g,x,y) end
+    end
+    -- If the client can't read a hidden/restricted frame center, keep the
+    -- last validated normalized position, never write unreadable data.
+    local valid=cleanMenuPosition(lastMenuPosition)
+    if ns.db and valid then ns.db.ownedMenuPosition=valid end
+end
+local function inCombat()
+    return ns.fighting or (InCombatLockdown and InCombatLockdown())
+end
+local function newNode(label,kind,selected,callback)
+    local node={label=label,kind=kind,selected=selected,callback=callback,enabled=true,children={}}
+    function node:CreateTitle(title)
+        local item=newNode(title,"title");self.children[#self.children+1]=item;return item
+    end
+    function node:CreateButton(title,click)
+        local item=newNode(title,"button",nil,click);self.children[#self.children+1]=item;return item
+    end
+    function node:CreateRadio(title,is,click)
+        local item=newNode(title,"radio",is,click);self.children[#self.children+1]=item;return item
+    end
+    function node:SetEnabled(on) self.enabled=on and true or false end
+    return node
+end
+local function menuPage()
+    return menuStack and menuStack[#menuStack]
+end
+function ns.CloseOwnedMenu()
+    if ownedMenu and ownedMenu:IsShown() then ownedMenu:Hide() end
+end
+local function renderOwnedMenu()
+    local page=menuPage()
+    if not page then return end
+    local items=page.node.children
+    local panel=ownedMenu
+    local compact=panel.compact
+    local nested=#menuStack>1
+    local skip=compact and not nested and items[1] and items[1].kind=="title" and 1 or 0
+    local count=#items-skip
+    local scroll=compact and count>SHORT_ROWS
+    local capacity=compact and (scroll and SHORT_ROWS-1 or SHORT_ROWS) or MENU_ROWS
+    -- Short menu: the root is one list and long nested lists scroll one row
+    -- at a time. Detailed pickers retain the existing page size and controls.
+    local last=compact and math.max(1,count-capacity+1) or math.max(1,math.ceil(count/capacity))
+    page.index=math.max(1,math.min(last,page.index))
+    panel.title:SetText(skip==1 and items[1].label or page.node.label)
+    panel.back:SetEnabled(nested)
+    if compact then
+        panel.back:SetShown(nested)
+        panel.dragHeader:ClearAllPoints()
+        panel.dragHeader:SetPoint("TOPLEFT",panel,"TOPLEFT",nested and 30 or 6,-6)
+        panel.dragHeader:SetSize(nested and 162 or 186,20)
+        panel.title:SetWidth(nested and 158 or 182)
+        panel.previous:SetShown(scroll);panel.next:SetShown(scroll);panel.status:SetShown(scroll)
+        if scroll then panel.status:SetText(("%d-%d / %d"):format(page.index,math.min(count,page.index+capacity-1),count)) end
+    else
+        panel.back:Show();panel.previous:Show();panel.next:Show();panel.status:Show()
+        panel.status:SetText(("%d / %d  |  Drag title"):format(page.index,last))
+    end
+    panel.previous:SetEnabled(page.index>1);panel.next:SetEnabled(page.index<last)
+    local activeRows=compact and panel.shortRows or panel.rows
+    local otherRows=compact and panel.rows or panel.shortRows
+    for _,row in ipairs(otherRows) do row.item=nil;row.menuLabel=nil;row:Hide() end
+    local first=compact and page.index+skip or (page.index-1)*capacity+1
+    for i,row in ipairs(activeRows) do
+        local item=i<=capacity and items[first+i-1] or nil
+        row.item=item
+        row.menuLabel=item and item.label or nil
+        if row.highlight then row.highlight:Hide() end
+        if item then
+            local label=item.label
+            if item.kind=="radio" then
+                local ok,value=pcall(item.selected)
+                label=(ok and ns.Readable(value) and value==true and "[x] " or "[ ] ")..label
+            elseif #item.children>0 then label=label.."  >" end
+            local enabled=item.enabled and item.kind~="title" and (type(item.callback)=="function" or #item.children>0)
+            if row.compactLabel then
+                row.compactLabel:SetText(label)
+                if item.kind=="title" then row.compactLabel:SetTextColor(1,.82,.2)
+                elseif enabled then row.compactLabel:SetTextColor(1,1,1)
+                else row.compactLabel:SetTextColor(.55,.55,.55) end
+            else row:SetText(label) end
+            row:SetEnabled(enabled)
+            row:Show()
+        else row:Hide() end
+    end
+end
+local function pageBy(amount)
+    local page=menuPage()
+    if page then page.index=page.index+amount;renderOwnedMenu() end
+end
+local function ensureOwnedMenu()
+    if ownedMenu then return end
+    local panel=CreateFrame("Frame","ForeverMascotOwnedMenu",UIParent)
+    ownedMenu=panel
+    panel.menuWidth,panel.menuHeight=MENU_WIDTH,MENU_HEIGHT
+    panel:SetSize(panel.menuWidth,panel.menuHeight)
+    panel:SetPoint("CENTER",UIParent,"CENTER")
+    panel:SetFrameStrata("DIALOG")
+    panel:SetFrameLevel(100)
+    panel:SetClampedToScreen(true)
+    panel:SetMovable(true)
+    if panel.SetDontSavePosition then panel:SetDontSavePosition(true) end
+    panel:EnableMouse(false);panel:EnableMouseWheel(false);panel:Hide()
+    local bg=panel:CreateTexture(nil,"BACKGROUND")
+    bg:SetAllPoints(panel);bg:SetColorTexture(.045,.055,.075,.98)
+    local header=CreateFrame("Frame",nil,panel)
+    panel.dragHeader=header
+    header:SetSize(276,30);header:SetPoint("TOPLEFT",panel,"TOPLEFT",8,-5)
+    header:EnableMouse(false);header:RegisterForDrag("LeftButton")
+    header:SetScript("OnDragStart",function()
+        if not panel:IsShown() or inCombat() or not menuOwner or not menuOwner:IsVisible() then return end
+        if not panel.dragging then panel.dragging=true;panel:StartMoving() end
+    end)
+    header:SetScript("OnDragStop",function()
+        if panel.dragging then saveMenuPosition(panel) end
+    end)
+    panel.title=header:CreateFontString(nil,"ARTWORK","GameFontNormal")
+    panel.title:SetPoint("LEFT",header,"LEFT",4,0);panel.title:SetWidth(270);panel.title:SetJustifyH("LEFT")
+    local function control(name,w,x,y,click)
+        local b=CreateFrame("Button",nil,panel,"UIPanelButtonTemplate")
+        b:SetSize(w,24);b:SetPoint("TOPLEFT",panel,"TOPLEFT",x,y);b:SetText(name)
+        b.ownedControl=name;b:SetScript("OnClick",click);return b
+    end
+    panel.back=control("Back",78,12,-42,function()
+        if menuStack and #menuStack>1 then table.remove(menuStack);renderOwnedMenu() end
+    end)
+    panel.close=control("Close",78,292,-7,ns.CloseOwnedMenu)
+    panel.previous=control("Previous",78,12,-355,function()pageBy(-1)end)
+    panel.next=control("Next",78,292,-355,function()pageBy(1)end)
+    panel.status=panel:CreateFontString(nil,"ARTWORK","GameFontDisableSmall")
+    panel.status:SetPoint("TOP",panel,"TOP",0,-361)
+    local function chooseRow(self)
+        local item=self.item
+        if inCombat() or not menuOwner or not menuOwner:IsVisible() then ns.CloseOwnedMenu();return end
+        if not item or not item.enabled or item.kind=="title" then return end
+        if #item.children>0 then
+            menuStack[#menuStack+1]={node=item,index=1};renderOwnedMenu()
+        elseif type(item.callback)=="function" then
+            local callback=item.callback
+            ns.CloseOwnedMenu() -- release all owned hitboxes before invoking anything
+            callback()
+        end
+    end
+    panel.rows={}
+    for i=1,MENU_ROWS do
+        local row=CreateFrame("Button",nil,panel,"UIPanelButtonTemplate")
+        row:SetSize(358,29);row:SetPoint("TOPLEFT",panel,"TOPLEFT",12,-72-(i-1)*31)
+        if row.GetFontString then
+            local text=row:GetFontString()
+            if text and text.SetWidth then text:SetWidth(340);if text.SetWordWrap then text:SetWordWrap(true) end end
+        end
+        row:Hide();row:SetScript("OnClick",chooseRow)
+        panel.rows[i]=row
+    end
+    panel.shortRows={}
+    for i=1,SHORT_ROWS do
+        -- Plain owned buttons: no MenuUtil or Blizzard menu elements, no
+        -- gamepad focus, binding, key events or protected targets.
+        local row=CreateFrame("Button",nil,panel)
+        row:EnableMouse(true)
+        row:SetSize(SHORT_WIDTH-12,20);row:SetPoint("TOPLEFT",panel,"TOPLEFT",6,-26-(i-1)*20)
+        local label=row:CreateFontString(nil,"ARTWORK","GameFontHighlight")
+        label:SetPoint("LEFT",row,"LEFT",3,0);label:SetWidth(SHORT_WIDTH-18)
+        label:SetJustifyH("LEFT");label:SetWordWrap(false)
+        if label.SetMaxLines then label:SetMaxLines(1) end
+        row.compactLabel=label
+        local highlight=row:CreateTexture(nil,"BACKGROUND")
+        highlight:SetAllPoints(row);highlight:SetColorTexture(.7,.52,.18,.23);highlight:Hide()
+        row.highlight=highlight
+        row:SetScript("OnEnter",function(self)
+            local item=self.item
+            if item and item.enabled and item.kind~="title" then self.highlight:Show() end
+        end)
+        row:SetScript("OnLeave",function(self) self.highlight:Hide() end)
+        row:Hide();row:SetScript("OnClick",chooseRow)
+        panel.shortRows[i]=row
+    end
+    panel:SetScript("OnMouseWheel",function(_,delta) if delta~=0 then pageBy(delta>0 and -1 or 1) end end)
+    panel:SetScript("OnHide",function(self)
+        saveMenuPosition(self)
+        self:EnableMouse(false);self:EnableMouseWheel(false);self.dragHeader:EnableMouse(false)
+        menuStack,menuOwner=nil,nil
+        for _,rows in ipairs({self.rows,self.shortRows}) do
+            for _,row in ipairs(rows) do
+                row.item=nil;row.menuLabel=nil;row:Hide()
+                if row.highlight then row.highlight:Hide() end
+            end
+        end
+    end)
+    panel:SetScript("OnUpdate",function()
+        -- Only while the bounded menu is open; cancel if its owned anchor
+        -- is hidden by another action or combat starts.
+        if inCombat() or not menuOwner or not menuOwner:IsVisible() then ns.CloseOwnedMenu() end
+    end)
+end
+local function layoutOwnedMenu(panel,compact)
+    panel.compact=compact and true or false
+    panel.menuWidth=compact and SHORT_WIDTH or MENU_WIDTH
+    panel.menuHeight=compact and SHORT_HEIGHT or MENU_HEIGHT
+    panel:SetSize(panel.menuWidth,panel.menuHeight)
+    local function control(button,text,w,h,x,y)
+        button:ClearAllPoints();button:SetSize(w,h)
+        button:SetPoint("TOPLEFT",panel,"TOPLEFT",x,y);button:SetText(text)
+    end
+    panel.status:ClearAllPoints()
+    panel.dragHeader:ClearAllPoints()
+    if compact then
+        control(panel.back,"<",22,20,6,-6)
+        control(panel.close,"X",22,20,192,-6)
+        control(panel.previous,"Up",40,18,6,-246)
+        control(panel.next,"Down",48,18,166,-246)
+        panel.status:SetPoint("TOP",panel,"TOP",0,-249)
+        panel.title:SetWordWrap(false)
+    else
+        panel.dragHeader:SetSize(276,30);panel.dragHeader:SetPoint("TOPLEFT",panel,"TOPLEFT",8,-5)
+        panel.title:SetWidth(270);panel.title:SetWordWrap(true)
+        control(panel.back,"Back",78,24,12,-42)
+        control(panel.close,"Close",78,24,292,-7)
+        control(panel.previous,"Previous",78,24,12,-355)
+        control(panel.next,"Next",78,24,292,-355)
+        panel.status:SetPoint("TOP",panel,"TOP",0,-361)
+    end
+end
+local function openContext(owner,title,build,compact)
+    ns.CloseOwnedMenu()
+    if knownMouseMode() and MenuUtil and type(MenuUtil.CreateContextMenu)=="function" then
+        MenuUtil.CreateContextMenu(owner,function(a,b) build(a,b,false) end);return
+    end
+    if inCombat() or not owner or not owner:IsVisible() then return end
+    ensureOwnedMenu()
+    local root=newNode(title,"root")
+    local ok=pcall(build,owner,root,true)
+    if not ok then ns.Print("Mascot menu unavailable. Use /mascot settings.");return end
+    menuOwner=owner;menuStack={{node=root,index=1}}
+    layoutOwnedMenu(ownedMenu,compact)
+    positionMenu(ownedMenu,owner)
+    renderOwnedMenu()
+    ownedMenu:EnableMouse(true);ownedMenu:EnableMouseWheel(true);ownedMenu.dragHeader:EnableMouse(true);ownedMenu:Show()
+end
+
+local function available(kind,key)
+    if not kind then return true end
+    if kind=="skin" then return ns.CanSelectSkin(key) end
+    return ns.Unlocked(kind,key)
+end
 local function choices(root, title, list, setting, kind)
     local menu
     for _, entry in ipairs(list) do
-        if not kind or ns.Unlocked(kind, entry.key) then
+        if available(kind,entry.key) then
             menu = menu or root:CreateButton(title)
             menu:CreateRadio(kind=="skin" and ns.MascotLabel(entry.key) or entry.title, function() return ns.Get(setting) == entry.key end, function() ns.Set(setting, entry.key) end)
         end
@@ -56,9 +406,11 @@ local function mascotChoices(mascot)
 end
 
 function ns.OpenMenu(owner)
-    if not (MenuUtil and MenuUtil.CreateContextMenu) then return ns.OpenOptions() end
-    MenuUtil.CreateContextMenu(owner, function(_, root)
+    openContext(owner,"Forever Mascot",function(_, root, owned)
         root:CreateTitle(("%s, level %d"):format(ns.MascotLabel((ns.Look())), ns.Level()))
+        local mode=root:CreateButton("Mascot mode")
+        mode:CreateRadio("Progression mode",function() return ns.MascotMode()=="progression" end,function() ns.SetMascotMode("progression") end)
+        mode:CreateRadio("Free mode",function() return ns.MascotMode()=="free" end,function() ns.SetMascotMode("free") end)
         local mascot = root:CreateButton("Mascot")
         mascotChoices(mascot)
         root:CreateButton("Browse all mascots",function() ns.OpenCatalogue("all") end)
@@ -76,14 +428,20 @@ function ns.OpenMenu(owner)
         sizes:CreateButton("Custom size", function() ns.OpenOptions() end)
         root:CreateButton("Lock in place", function() ns.SetLocked(true) end)
         root:CreateButton("Hide", function() ns.SetHidden(true) end)
-        root:CreateButton("Settings", function() ns.OpenOptions() end)
-    end)
+        if owned or allowSettingsShortcut() then
+            root:CreateButton("Settings",function() if owned or allowSettingsShortcut() then ns.OpenOptions() end end)
+        else
+            root:CreateTitle("Game menu > Options > AddOns")
+            root:CreateButton("Settings (use AddOns list)"):SetEnabled(false)
+        end
+    end,true)
 end
 
 -- ---------------------------------------------------------------- building blocks
 
 local function newPage(name, title, explain)
-    local page = CreateFrame("Frame", name, UIParent)
+    local page = CreateFrame("Frame", name, detailContent)
+    page:SetAllPoints(detailContent)
     page:Hide()
     page.widgets = {}
     pages[#pages + 1] = page
@@ -148,21 +506,14 @@ local function picker(page, y, label, list, key, kind)
     local selectButton
     local function open(self)
         if not canChoose() then return end
-        if not (MenuUtil and MenuUtil.CreateContextMenu) then
-            if kind=="skin" then ns.OpenCatalogue("all")
-            elseif kind=="color" or kind=="hat" then ns.OpenWardrobe()
-            elseif key=="perch" then ns.OpenLocations()
-            else ns.Print("This client does not provide the selection menu.") end
-            return
-        end
-        MenuUtil.CreateContextMenu(self,function(_,root)
+        openContext(self,label,function(_,root)
             if kind=="skin" then
                 mascotChoices(root)
                 root:CreateButton("Browse all mascots",function() ns.OpenCatalogue("all") end)
                 return
             end
             for _,entry in ipairs(items()) do
-                if (not kind or ns.Unlocked(kind,entry.key)) and (key~="perch" or ns.PerchAvailable(entry.key)) then
+                if available(kind,entry.key) and (key~="perch" or ns.PerchAvailable(entry.key)) then
                     root:CreateRadio(entry.title,function() return ns.Get(key)==entry.key end,function() ns.Set(key,entry.key);ns.UpdateOptions() end)
                 end
             end
@@ -181,7 +532,7 @@ local function picker(page, y, label, list, key, kind)
                     or "Reinstall its pack or choose another mascot.")
             else
                 self:SetText(ns.MascotLabel(selected))
-                hint:SetText(not ns.Unlocked("skin",selected) and ns.UnlockRequirement("skin",selected)
+                hint:SetText(not ns.Unlocked("skin",selected) and ((ns.MascotMode()=="free" and "Free mode | " or "")..ns.UnlockRequirement("skin",selected))
                     or skin.partial and "Custom local | catalogue alias check pending"
                     or (skin.collection or "Classic") .. " | Available")
             end
@@ -227,6 +578,10 @@ end
 local function lookPage()
     local page = newPage("ForeverMascotOptions", "Forever Mascot",
         "Appearance and progression. Drag to move, click to pet, right-click for available choices.")
+    button(page,310,-9,120,"Progression mode",function() ns.SetMascotMode("progression") end,
+        function(self) self:SetEnabled(ns.MascotMode()~="progression") end)
+    button(page,436,-9,126,"Free mode",function() ns.SetMascotMode("free") end,
+        function(self) self:SetEnabled(ns.MascotMode()~="free") end)
     local model = ns.NewFigure(page, 170)
     model.frame:SetPoint("TOPLEFT", 16, -65)
     local status = wrapped(page, "", "GameFontDisableSmall", 20, -235, 178)
@@ -304,15 +659,19 @@ local function lookPage()
     end)
     page:Add(wrapped(page, "", "GameFontNormal", 20, -427, 542), function(self)
         local level = ns.Level()
-        if level >= ns.MAX_LEVEL then
+        if ns.MascotMode()=="free" then
+            self:SetText(("Free mode | Earned level %d retained; XP and discoveries paused."):format(level))
+        elseif level >= ns.MAX_LEVEL then
             self:SetText(("%s is level %d. All level rewards are unlocked!"):format(ns.MascotLabel((ns.Look())), level))
         else
             self:SetText(("%s is level %d. %d of %d to level %d, which unlocks %s."):format(ns.MascotLabel((ns.Look())), level,
                 ns.db.xp - ns.XPFor(level), ns.XPFor(level + 1) - ns.XPFor(level), level + 1, ns.UnlockTitle(level + 1)))
         end
     end)
-    wrapped(page,"Quests 10 XP | New places 15 | Achievements 25 | Bosses 30 | Your level-ups 50. No care required.",
-        "GameFontDisableSmall",20,-451,542)
+    page:Add(wrapped(page,"","GameFontDisableSmall",20,-451,542),function(self)
+        self:SetText(ns.MascotMode()=="free" and "Any curated mascot is available. Earned colors and accessories remain earned; preview locks in the catalogue."
+            or "Quests 10 XP | New places 15 | Achievements 25 | Bosses 30 | Your level-ups 50. No care required.")
+    end)
     button(page,20,-474,132,"Placement & display",function() ns.OpenDisplay() end)
     button(page,158,-474,132,"Adopt / import",function() ns.OpenCustom() end)
     button(page,296,-474,132,"Reactions",function() ns.OpenReactions() end)
@@ -556,7 +915,7 @@ local function movementPage()
 end
 
 local function wardrobePage()
-    local page=newPage("ForeverMascotWardrobe","All colors & hats","Choose any unlocked sprite cosmetic. Native models keep their own appearance.")
+    local page=newPage("ForeverMascotWardrobe","All colors & hats","Preview any sprite cosmetic, choose earned ones. Native models keep their own appearance.")
     local seasonal=wrapped(page,"","GameFontDisableSmall",20,-61,542)
     page:Add(seasonal,function(self)
         local h=ns.HolidayHat()
@@ -564,19 +923,98 @@ local function wardrobePage()
             or "Seasonal hats appear automatically when Cozy reactions are enabled.")
     end)
     page.colorRows,page.hatRows={},{}
+    local listWidgets={seasonal}
+    local preview,previewFigure
+    local pane=CreateFrame("Frame",nil,page)
+    pane:SetPoint("TOPLEFT",20,-64);pane:SetSize(540,404);pane:Hide()
+    local title=pane:CreateFontString(nil,"ARTWORK","GameFontNormalLarge")
+    title:SetPoint("TOPLEFT",8,-6);title:SetWidth(515);title:SetJustifyH("LEFT")
+    local detail=pane:CreateFontString(nil,"ARTWORK","GameFontHighlight")
+    detail:SetPoint("TOPLEFT",226,-80);detail:SetWidth(300);detail:SetJustifyH("LEFT")
+    local note=pane:CreateFontString(nil,"ARTWORK","GameFontDisableSmall")
+    note:SetPoint("TOPLEFT",8,-264);note:SetWidth(515);note:SetJustifyH("LEFT")
+    local close=CreateFrame("Button",nil,pane,"UIPanelButtonTemplate")
+    close:SetPoint("TOPLEFT",226,-190);close:SetSize(154,24);close:SetText("Close preview")
+    page.wardrobePreviewNote,page.wardrobePreviewClose=note,close
+
+    local function allowed()
+        return page:IsVisible() and not ns.fighting and not (InCombatLockdown and InCombatLockdown())
+    end
+    function ns.WardrobePreviewActive() return preview~=nil end
+    function ns.WardrobePreviewState()
+        if preview then return {key=preview.key,color=preview.color,hat=preview.hat,kind=preview.kind,item=preview.item,sample=preview.sample} end
+    end
+    function ns.CloseWardrobePreview()
+        if not preview then return false end
+        preview=nil
+        if previewFigure then
+            previewFigure:SetLook("nib","own",nil,nil);previewFigure:SetPose("idle",{.914,.788,.643})
+        end
+        pane:Hide()
+        for _,widget in ipairs(listWidgets) do widget:Show() end
+        if page:IsShown() then ns.UpdateOptions() end
+        return true
+    end
+    close:SetScript("OnClick",ns.CloseWardrobePreview)
+    function ns.BeginWardrobePreview(kind,item)
+        if not allowed() or preview then return false end
+        local entry
+        if kind=="color" then entry=ns.Color(item)
+        elseif kind=="hat" and ns.CanChoose(item) then
+            for _,h in ipairs(ns.HAT_LIST) do if h.key==item then entry=h;break end end
+        end
+        if not entry then return false end
+        local key,color,hat=ns.Look()
+        local skin=ns.Skin(key)
+        local native=skin and ns.IsNativeSkin(skin)
+        local sample=not skin or native or skin.collection=="Custom Mascots"
+        -- Never substitute another live mascot: use a clearly labelled Nib sample
+        -- for native/adopted/custom appearances when previewing a sprite-only cosmetic.
+        if sample then key,color,hat="nib","own",nil end
+        color=color or "own";hat=hat or "none"
+        if kind=="color" then color=item else hat=item end
+        preview={key=key,color=color,hat=hat,kind=kind,item=item,sample=sample and true or false}
+        if ns.StopMascotSound then ns.StopMascotSound() end
+        if not previewFigure then
+            previewFigure=ns.NewFigure(pane,200)
+            previewFigure.frame:SetPoint("TOPLEFT",8,-62)
+            page.wardrobePreviewFigure=previewFigure
+        end
+        -- The preview uses its own Figure, no seasonal override, no ns.Set, no progression writes.
+        previewFigure:SetLook(key,color,hat~="none" and hat or nil,nil)
+        previewFigure:SetPose("idle",{.914,.788,.643});previewFigure:Draw(ns.db.still)
+        title:SetText(entry.title.." - preview only")
+        local earned=ns.Unlocked(kind,item)
+        detail:SetText("Preview on "..ns.MascotLabel(key).."\n\n"..(earned and "Available" or ("Locked: "..ns.UnlockRequirement(kind,item))).."\n\nNothing is equipped.")
+        note:SetText((native and "Native models keep their own appearance. This Nib sample shows the cosmetic on a sprite. "
+            or sample and "This Nib sample shows the cosmetic on a curated sprite. " or "")
+            .."Preview only. No unlock, XP, saved selection or party display changes. Seasonal headwear is not applied here.")
+        for _,widget in ipairs(listWidgets) do widget:Hide() end
+        pane:Show()
+        return true
+    end
+    pane:SetScript("OnUpdate",function()
+        if not preview then return end
+        if not allowed() then ns.CloseWardrobePreview();return end
+        previewFigure:Draw(ns.db.still)
+    end)
+    page:SetScript("OnHide",ns.CloseWardrobePreview)
+
     local descriptions={own="Original look",moss="Green tint",frost="Cool blue tint",plum="Purple tint",none="No selected accessory",
         quest="Changes from ! to ? after quests",fishing="Headwear",goggles="Face accessory",chef="Headwear",
         wizard="Headwear",miner="Helmet lights up at night",backpack="Body accessory",pirate="Headwear",
         hood="Hood over the original face",travelpin="Explorer milestone",championpin="Boss milestone"}
     local function row(entry,kind,key,y,rows)
         local name=page:Text(entry.title,"GameFontHighlight",20,y)
-        name:SetWidth(205);name:SetJustifyH("LEFT")
-        local detail=page:Text("","GameFontDisableSmall",230,y)
-        detail:SetWidth(240);detail:SetJustifyH("LEFT")
+        name:SetWidth(149);name:SetJustifyH("LEFT")
+        local info=page:Text("","GameFontDisableSmall",174,y)
+        info:SetWidth(203);info:SetJustifyH("LEFT")
+        local try=button(page,385,y+4,78,"Preview",function() ns.BeginWardrobePreview(kind,entry.key) end,
+            function(self) self:SetEnabled(allowed() and not preview) end)
         local choose=button(page,470,y+4,88,"Choose",function()
-            if not ns.IsNativeSkin(ns.Skin(ns.Get("skin"))) and ns.Unlocked(kind,entry.key) then ns.Set(key,entry.key) end
+            if not preview and not ns.IsNativeSkin(ns.Skin(ns.Get("skin"))) and ns.Unlocked(kind,entry.key) then ns.Set(key,entry.key) end
         end)
-        page:Add(detail,function(self)
+        page:Add(info,function(self)
             local unlocked=ns.Unlocked(kind,entry.key)
             local selected=ns.Get(key)==entry.key
             local native=ns.IsNativeSkin(ns.Skin(ns.Get("skin")))
@@ -585,13 +1023,14 @@ local function wardrobePage()
                 or descriptions[entry.key] or "Available"
             self:SetText(reason)
             choose:SetText(selected and "Selected" or unlocked and "Choose" or "Locked")
-            choose:SetEnabled(unlocked and not native and not selected)
+            choose:SetEnabled(not preview and unlocked and not native and not selected)
         end)
-        rows[entry.key]={select=choose,detail=detail}
+        for _,widget in ipairs({name,info,try,choose}) do listWidgets[#listWidgets+1]=widget end
+        rows[entry.key]={select=choose,detail=info,preview=try}
     end
-    page:Text("Colors", "GameFontNormal",20,-93)
+    listWidgets[#listWidgets+1]=page:Text("Colors", "GameFontNormal",20,-93)
     for i,entry in ipairs(ns.COLORS) do row(entry,"color","color",-112-(i-1)*21,page.colorRows) end
-    page:Text("Hats and extras", "GameFontNormal",20,-202)
+    listWidgets[#listWidgets+1]=page:Text("Hats and extras", "GameFontNormal",20,-202)
     for i,entry in ipairs(ns.HAT_LIST) do row(entry,"hat","hat",-224-(i-1)*21,page.hatRows) end
     return page
 end
@@ -618,6 +1057,29 @@ local function reactionPage()
     end
     wrapped(page,"Native models may not support certain skeletal animations. Sleep/yawn still show a local Zz cue.", "GameFontDisableSmall",20,-432,542)
     button(page,20,-460,190,"Walking & movement",function() ns.OpenMovement("reactions") end)
+    button(page,218,-460,190,"Mascot sounds",function() ns.OpenSounds() end)
+    return page
+end
+
+local function soundPage()
+    local page=newPage("ForeverMascotSounds","Mascot sounds","Optional original sound effects. Muted by default.")
+    setting(page,16,-65,"soundEnabled","Enable mascot sounds")
+    local entries={
+        {"soundPet","Petting","pet","Test pet"},
+        {"soundWake","Waking","wake","Test wake"},
+        {"soundDiscovery","New discovery","discovery","Test discovery"},
+        {"soundLevel","Earned level-up","level","Test level-up"},
+    }
+    for i,e in ipairs(entries) do
+        local y=-122-(i-1)*43
+        setting(page,16,y,e[1],e[2])
+        button(page,305,y-3,150,e[4],function()
+            if not ns.TestMascotSound(e[3]) then ns.Print("Sound test unavailable or rate-limited. Enable sounds, wait a moment and check your game's Effects audio.") end
+        end,function(self) self:SetEnabled(ns.SoundKindEnabled(e[3])) end)
+    end
+    wrapped(page,"Uses the game's Effects (SFX) volume and mute settings. Nothing changes your system or game audio settings.", "GameFontDisableSmall",20,-315,542)
+    wrapped(page,"Automatic sounds are brief and rate-limited; silent in combat, at login, and in catalogue previews. Discovery and level-up sounds only follow actual newly earned rewards in Progression mode.", "GameFontDisableSmall",20,-355,542)
+    wrapped(page,"Test buttons play the chosen effect only on an explicit click, if enabled. No actual mascot progression is granted.", "GameFontDisableSmall",20,-410,542)
     return page
 end
 
@@ -667,12 +1129,107 @@ local function cataloguePage()
     local groups={{"All","all"},{"Classic","Classic"},{"Original","Original creatures"},{"Azeroth","Azeroth companions"},{"Custom","Custom Mascots"}}
     local tabs={}
     local locationButton
+    local preview,previewFigure,refresh
+    local pane=CreateFrame("Frame",nil,page)
+    pane:SetPoint("TOPLEFT",20,-147);pane:SetSize(540,310);pane:Hide()
+    local title=pane:CreateFontString(nil,"ARTWORK","GameFontNormalLarge")
+    title:SetPoint("TOPLEFT",8,-2);title:SetWidth(514);title:SetJustifyH("LEFT")
+    local clue=pane:CreateFontString(nil,"ARTWORK","GameFontHighlightSmall")
+    clue:SetPoint("TOPLEFT",8,-26);clue:SetWidth(514);clue:SetJustifyH("LEFT")
+    local detail=pane:CreateFontString(nil,"ARTWORK","GameFontHighlightSmall")
+    detail:SetPoint("TOPLEFT",204,-80);detail:SetWidth(320);detail:SetJustifyH("LEFT")
+    local nativeNote=pane:CreateFontString(nil,"ARTWORK","GameFontDisableSmall")
+    nativeNote:SetPoint("TOPLEFT",8,-265);nativeNote:SetWidth(515);nativeNote:SetJustifyH("LEFT")
+    local controls={}
+    local function control(x,y,w,label,fn)
+        local b=CreateFrame("Button",nil,pane,"UIPanelButtonTemplate")
+        b:SetPoint("TOPLEFT",x,y);b:SetSize(w,24);b:SetText(label);b:SetScript("OnClick",fn);return b
+    end
+    local poses={"idle","walk","happy","cheer","wow","wave","dance","love","dizzy","yawn","asleep","ghost"}
+    local function allowed()
+        return page:IsVisible() and not ns.fighting and not (InCombatLockdown and InCombatLockdown())
+    end
+    local function curated(key)
+        local skin=ns.Skin(key)
+        return skin and not skin.duplicateOf and skin.collection~="Custom Mascots" and skin
+    end
+    local function applyPreview()
+        if not preview or not previewFigure then return end
+        local skin=curated(preview.key)
+        if not skin then ns.CloseCataloguePreview();return end
+        local native=ns.IsNativeSkin(skin)
+        previewFigure:SetLook(preview.key,native and "own" or preview.color,not native and preview.hat~="none" and preview.hat or nil,nil)
+        previewFigure:SetPose(preview.pose,{.914,.788,.643});previewFigure:Draw(ns.db.still)
+        title:SetText(ns.MascotLabel(preview.key).." — preview only")
+        local earned=ns.Unlocked("skin",preview.key)
+        clue:SetText(earned and "Earned / available in Progression." or ("Unlock: "..ns.UnlockRequirement("skin",preview.key).." | "..ns.CatalogueSkinLocations(preview.key)))
+        local function req(kind,key)
+            return ns.Unlocked(kind,key) and "available" or ("locked: "..ns.UnlockRequirement(kind,key))
+        end
+        local hat=preview.hat=="none" and "Nothing" or (ns.HATS[preview.hat] and ns.HATS[preview.hat].title or "Nothing")
+        detail:SetText("Animation: "..preview.pose.."\n\nColor: "..(ns.Color(preview.color) or ns.COLORS[1]).title.." ("..req("color",preview.color)..")\n\nAccessory: "..hat.." ("..req("hat",preview.hat)..")")
+        nativeNote:SetText(native and "Native models keep their own color and appearance. Unsupported animations show the client's safe fallback." or "Try any accessory or color here. This does not equip, unlock, or award anything.")
+        controls.color:SetEnabled(not native);controls.hat:SetEnabled(not native)
+    end
+    local function nextKey(list,key)
+        for i,v in ipairs(list) do if (type(v)=="table" and v.key or v)==key then
+            local found=list[i%#list+1];return type(found)=="table" and found.key or found
+        end end
+        local v=list[1];return type(v)=="table" and v.key or v
+    end
+    function ns.CataloguePreviewActive() return preview~=nil end
+    function ns.CataloguePreviewKey() return preview and preview.key end
+    function ns.CataloguePreviewState()
+        if preview then return {key=preview.key,pose=preview.pose,color=preview.color,hat=preview.hat} end
+    end
+    function ns.CloseCataloguePreview()
+        if not preview then return false end
+        preview=nil
+        if previewFigure then previewFigure:SetLook("nib","own",nil,nil);previewFigure:SetPose("idle",{.914,.788,.643}) end
+        pane:Hide();scroll:Show()
+        if page:IsShown() and refresh then refresh() end
+        return true
+    end
+    function ns.BeginCataloguePreview(key)
+        if not allowed() or not curated(key) then return false end
+        if ns.StopMascotSound then ns.StopMascotSound() end
+        if not previewFigure then
+            previewFigure=ns.NewFigure(pane,180)
+            previewFigure.frame:SetPoint("TOPLEFT",8,-75)
+        end
+        preview={key=key,pose="idle",color="own",hat="none"}
+        scroll:Hide();pane:Show();applyPreview()
+        status:SetText("Preview only | No unlock, XP, saved selection or party display changes")
+        return true
+    end
+    function ns.CataloguePreviewPose(pose)
+        if not preview or not allowed() or not ns.POSES[pose] then return false end
+        preview.pose=pose;applyPreview();return true
+    end
+    function ns.CataloguePreviewColor(color)
+        if not preview or not allowed() or not ns.Color(color) or ns.IsNativeSkin(curated(preview.key)) then return false end
+        preview.color=color;applyPreview();return true
+    end
+    function ns.CataloguePreviewHat(hat)
+        if not preview or not allowed() or not ns.CanChoose(hat) or ns.IsNativeSkin(curated(preview.key)) then return false end
+        preview.hat=hat;applyPreview();return true
+    end
+    controls.pose=control(204,-184,150,"Next animation",function() if preview then ns.CataloguePreviewPose(nextKey(poses,preview.pose)) end end)
+    controls.color=control(359,-184,155,"Next color",function() if preview then ns.CataloguePreviewColor(nextKey(ns.COLORS,preview.color)) end end)
+    controls.hat=control(204,-215,150,"Next accessory",function() if preview then ns.CataloguePreviewHat(nextKey(ns.HAT_LIST,preview.hat)) end end)
+    control(359,-215,155,"Close preview",ns.CloseCataloguePreview)
+    pane:SetScript("OnUpdate",function()
+        if not preview then return end
+        if not allowed() then ns.CloseCataloguePreview();return end
+        previewFigure:Draw(ns.db.still)
+    end)
+    page:SetScript("OnHide",ns.CloseCataloguePreview)
     local function textButtonRow(index)
         local row={frame=CreateFrame("Frame",nil,content)}
         row.frame:SetPoint("TOPLEFT",0,-(index-1)*ROW);row.frame:SetSize(511,ROW)
         local function label(font,y)
             local w=row.frame:CreateFontString(nil,"ARTWORK",font)
-            w:SetPoint("TOPLEFT",2,y);w:SetWidth(400);w:SetJustifyH("LEFT")
+            w:SetPoint("TOPLEFT",2,y);w:SetWidth(330);w:SetJustifyH("LEFT")
             return w
         end
         row.name=label("GameFontHighlight",-1)
@@ -680,17 +1237,20 @@ local function cataloguePage()
         row.clue=label("GameFontDisableSmall",-17)
         row.location=label("GameFontDisableSmall",-32)
         row.select=CreateFrame("Button",nil,row.frame,"UIPanelButtonTemplate")
-        row.select:SetSize(92,23);row.select:SetPoint("TOPRIGHT",-2,-4)
+        row.select:SetSize(76,23);row.select:SetPoint("TOPRIGHT",-2,-4)
         row.select:SetScript("OnClick",function()
-            if row.key and ns.Unlocked("skin",row.key) then ns.Set("skin",row.key) end
+            if row.key and ns.CanSelectSkin(row.key) then ns.Set("skin",row.key) end
         end)
+        row.preview=CreateFrame("Button",nil,row.frame,"UIPanelButtonTemplate")
+        row.preview:SetSize(78,23);row.preview:SetPoint("TOPRIGHT",-82,-4);row.preview:SetText("Preview")
+        row.preview:SetScript("OnClick",function() if row.key then ns.BeginCataloguePreview(row.key) end end)
         return row
     end
     local function setScroll(v)
         scroll:SetVerticalScroll(math.max(0,math.min(math.max(0,#filtered*ROW-HEIGHT),v)))
     end
     scroll:SetScript("OnMouseWheel",function(_,delta) setScroll(scroll:GetVerticalScroll()-delta*ROW*2) end)
-    local function refresh()
+    refresh=function()
         local q=(search:GetText() or ""):lower()
         local current,currentKind=ns.CurrentCatalogueLocation()
         filtered={}
@@ -708,6 +1268,8 @@ local function cataloguePage()
         locationButton:SetText(location=="here" and (current and ("Here: "..ns.CatalogueLocationLabel(current)) or "Here: unavailable")
             or ns.CatalogueLocationLabel(location))
         if location=="here" and not current then status:SetText("Your exact current location is unavailable; no matching locations inferred.")
+        elseif preview then status:SetText("Preview only | No unlock, XP, saved selection or party display changes")
+        elseif ns.MascotMode()=="free" then status:SetText(("%d results | %d earned / normally available | Free mode"):format(#filtered,unlocked))
         else status:SetText(("%d results | %d available | Scroll to browse"):format(#filtered,unlocked)) end
         for i=1,#filtered do if not rows[i] then rows[i]=textButtonRow(i) end end
         for i,row in ipairs(rows) do
@@ -715,27 +1277,30 @@ local function cataloguePage()
             row.key=skin and skin.key or nil
             row.name:SetText(skin and ns.MascotLabel(skin.key) or "")
             if skin then
-                local available=ns.Unlocked("skin",skin.key)
-                row.clue:SetText(available and (skin.partial and "Provisional local creature; catalogue alias check pending"
-                    or ns.Get("skin")==skin.key and "Selected" or "Available") or ns.UnlockRequirement("skin",skin.key))
+                local earned=ns.Unlocked("skin",skin.key)
+                local available=ns.CanSelectSkin(skin.key)
+                row.clue:SetText(earned and (skin.partial and "Provisional local creature; catalogue alias check pending"
+                    or ns.Get("skin")==skin.key and "Selected" or "Available")
+                    or (available and "Free mode | " or "")..ns.UnlockRequirement("skin",skin.key))
                 row.location:SetText(ns.CatalogueSkinLocations(skin.key))
                 row.select:SetText(available and "Choose" or "Locked")
                 row.select:SetEnabled(available and ns.Get("skin")~=skin.key)
+                row.preview:SetEnabled(curated(skin.key)~=nil and not ns.fighting)
+                row.preview:SetShown(curated(skin.key)~=nil)
                 row.select:Show();row.frame:Show()
-            else row.clue:SetText("");row.location:SetText("");row.select:Hide();row.frame:Hide() end
+            else row.clue:SetText("");row.location:SetText("");row.preview:Hide();row.select:Hide();row.frame:Hide() end
         end
         content:SetHeight(math.max(HEIGHT,#filtered*ROW))
         setScroll(scroll:GetVerticalScroll())
     end
-    function page.selectGroup(key) group=key or "Azeroth companions";scroll:SetVerticalScroll(0);refresh() end
-    function page.setLocation(key) location=key or "all";scroll:SetVerticalScroll(0);refresh() end
+    function page.selectGroup(key) ns.CloseCataloguePreview();group=key or "Azeroth companions";scroll:SetVerticalScroll(0);refresh() end
+    function page.setLocation(key) ns.CloseCataloguePreview();location=key or "all";scroll:SetVerticalScroll(0);refresh() end
     for i,choice in ipairs(groups) do
         local tab=button(page,20+(i-1)*108,-65,102,choice[1],function() page.selectGroup(choice[2]) end)
         tabs[#tabs+1]={button=tab,group=choice[2]}
     end
     locationButton=button(page,290,-105,270,"Any location",function(self)
-        if not (MenuUtil and MenuUtil.CreateContextMenu) then page.setLocation(location=="all" and "here" or "all");return end
-        MenuUtil.CreateContextMenu(self,function(_,root)
+        openContext(self,"Catalogue location",function(_,root)
             root:CreateRadio("Any location",function() return location=="all" end,function() page.setLocation("all") end)
             root:CreateRadio("Your location",function() return location=="here" end,function() page.selectGroup("all");page.setLocation("here") end)
             local zones=root:CreateButton("Zones")
@@ -746,7 +1311,7 @@ local function cataloguePage()
             end
         end)
     end)
-    search:SetScript("OnTextChanged",function() scroll:SetVerticalScroll(0);refresh() end)
+    search:SetScript("OnTextChanged",function() ns.CloseCataloguePreview();scroll:SetVerticalScroll(0);refresh() end)
     search:SetScript("OnEscapePressed",function(self) self:ClearFocus() end)
     page:Add(status,refresh)
     local elapsedSince=0
@@ -780,48 +1345,137 @@ local function customPage()
     end)
     return page
 end
+-- Keep custom canvases out of the native AddOns list. Stock vertical rows
+-- use Blizzard's own gamepad focus/navigation; the detailed window is owned
+-- entirely by us and does not open, focus, or hide the native Settings panel.
+local function createDetailWindow()
+    detailFrame=CreateFrame("Frame","ForeverMascotDetailedSettings",UIParent)
+    detailFrame:SetSize(600,610)
+    detailFrame:SetPoint("CENTER",UIParent,"CENTER")
+    detailFrame:SetFrameStrata("DIALOG")
+    detailFrame:SetClampedToScreen(true)
+    detailFrame:EnableMouse(true)
+    detailFrame:SetMovable(true)
+    local bg=detailFrame:CreateTexture(nil,"BACKGROUND")
+    bg:SetAllPoints(detailFrame);bg:SetColorTexture(.045,.055,.075,.97)
+    local header=CreateFrame("Frame",nil,detailFrame)
+    header:SetPoint("TOPLEFT",detailFrame,"TOPLEFT",8,-4)
+    header:SetPoint("TOPRIGHT",detailFrame,"TOPRIGHT",-96,-4)
+    header:SetHeight(30);header:EnableMouse(true);header:RegisterForDrag("LeftButton")
+    header:SetScript("OnDragStart",function() detailFrame:StartMoving() end)
+    header:SetScript("OnDragStop",function() detailFrame:StopMovingOrSizing() end)
+    local title=header:CreateFontString(nil,"ARTWORK","GameFontNormal")
+    title:SetPoint("LEFT",header,"LEFT",6,0);title:SetText("Forever Mascot  |  Detailed settings (mouse)")
+    local close=CreateFrame("Button",nil,detailFrame,"UIPanelButtonTemplate")
+    close:SetPoint("TOPRIGHT",detailFrame,"TOPRIGHT",-8,-8);close:SetSize(78,24);close:SetText("Close")
+    close:SetScript("OnClick",function() ns.CloseDetailedSettings() end)
+    detailContent=CreateFrame("Frame",nil,detailFrame)
+    detailContent:SetPoint("TOPLEFT",detailFrame,"TOPLEFT",10,-38)
+    detailContent:SetPoint("BOTTOMRIGHT",detailFrame,"BOTTOMRIGHT",-10,8)
+    detailFrame:SetScript("OnHide",function()
+        ns.CloseOwnedMenu()
+        -- Hide the active child explicitly so its catalogue/wardrobe/route
+        -- cleanup also runs if the outer dialog is hidden.
+        for _,page in ipairs(pages) do if page:IsShown() then page:Hide() end end
+        if ns.CloseCataloguePreview then ns.CloseCataloguePreview() end
+    end)
+    detailFrame:Hide()
+end
+
+function ns.CloseDetailedSettings()
+    if detailFrame then detailFrame:Hide() end
+end
+
+local function registerNativeSettings()
+    local S=Settings
+    if not ns.Readable(S) or type(S)~="table" or type(S.VarType)~="table" then return false end
+    if S.VarType.Boolean~="boolean" or S.VarType.Number~="number" then return false end
+    for _,name in ipairs({"RegisterVerticalLayoutCategory","RegisterProxySetting","CreateCheckbox","CreateSliderOptions","CreateSlider","RegisterAddOnCategory"}) do
+        if not ns.Readable(S[name]) or type(S[name])~="function" then return false end
+    end
+    local native=S.RegisterVerticalLayoutCategory("Forever Mascot")
+    if type(native)~="table" then return false end
+    local function boolean(var,label,default,get,set,tip)
+        local proxy=S.RegisterProxySetting(native,"FOREVERMASCOT_"..var,S.VarType.Boolean,label,default,get,function(v)
+            if ns.Readable(v) and type(v)=="boolean" then set(v) end
+        end)
+        assert(type(proxy)=="table" and type(S.CreateCheckbox(native,proxy,tip))=="table")
+    end
+    local function numeric(var,label,key,default,lo,hi,step,tip)
+        local options=S.CreateSliderOptions(lo,hi,step)
+        assert(type(options)=="table")
+        if type(options.SetLabelFormatter)=="function" and MinimalSliderWithSteppersMixin and MinimalSliderWithSteppersMixin.Label then
+            options:SetLabelFormatter(MinimalSliderWithSteppersMixin.Label.Right,function(v)
+                return ns.Readable(v) and type(v)=="number" and v==v and v>=lo and v<=hi and tostring(math.floor(v+.5)) or "Unknown"
+            end)
+        end
+        local proxy=S.RegisterProxySetting(native,"FOREVERMASCOT_"..var,S.VarType.Number,label,default,
+            function() return ns.db[key] end,function(v)
+                if ns.Readable(v) and type(v)=="number" and v==v and v>=lo and v<=hi then ns.Set(key,v) end
+            end)
+        assert(type(proxy)=="table" and type(S.CreateSlider(native,proxy,options,tip))=="table")
+    end
+    boolean("FREE","Free mode",false,function()return ns.MascotMode()=="free" end,
+        function(v)ns.SetMascotMode(v and "free" or "progression") end,
+        "Choose curated mascots without earning progress. Full detailed settings and previews: /mascot settings (mouse).")
+    boolean("SHOW","Show mascot",true,function()return not ns.db.hidden end,function(v)ns.SetHidden(not v)end,
+        "Show or hide your mascot. /mascot show restores it.")
+    boolean("LOCKED","Lock in place",false,function()return ns.db.locked==true end,ns.SetLocked,"Let clicks pass through the mascot.")
+    numeric("SIZE","Size","size",ns.SIZE_DEFAULT,ns.SIZE_MIN,ns.SIZE_MAX,4,"Mascot size in UI units.")
+    numeric("STROLLSPEED","Stroll speed","strollSpeed",ns.STROLL_SPEED_DEFAULT,ns.STROLL_SPEED_MIN,ns.STROLL_SPEED_MAX,ns.STROLL_SPEED_STEP,"Visual mascot movement speed.")
+    numeric("STROLLINTERVAL","Stroll interval","strollInterval",270,30,900,30,"Time between stroll opportunities (seconds).")
+    -- Flat stock controls avoid expanded category and dropdown traversal.
+    local specs={
+        {"still","Less motion",false},{"bubbles","Speech bubbles",true},{"strolls","Strolls",true},{"strollPerched","Stroll from anchored home",false},
+        {"big","Level-up and achievement reactions",true},{"loot","Loot reactions",true},{"adventure","Quest and place reactions",true},
+        {"death","Death and recovery reactions",true},{"afk","AFK sleep",true},{"nudges","Pet reactions",true},{"emotes","Emote reactions",true},{"cozy","Cozy reactions",true},
+        {"activities","Activity reactions",true},{"journalEnabled","Adventure journal",true},
+        {"soundEnabled","Enable mascot sounds",false},{"soundPet","Pet sound",true},{"soundWake","Wake sound",true},
+        {"soundDiscovery","Discovery sound",true},{"soundLevel","Earned level-up sound",true},
+    }
+    for _,spec in ipairs(specs) do
+        local key,label,default=spec[1],spec[2],spec[3]
+        boolean(key:upper(),label,default,function()return ns.db[key]==true end,function(v)ns.Set(key,v)end,
+            key:sub(1,5)=="sound" and "Original mascot sounds use the game's Effects audio. Silent in combat." or nil)
+    end
+    -- Detailed views are opened only by our slash command or mouse-only menu shortcut.
+    local result=S.RegisterAddOnCategory(native)
+    return result==nil or (ns.Readable(result) and result~=false)
+end
+
 function ns.CreateOptions()
+    createDetailWindow()
     local look, reactions, adventures, custom, catalogue, wardrobe, display, locations, movement = lookPage(), reactionPage(), adventurePage(), customPage(), cataloguePage(), wardrobePage(), displayPage(), locationsPage(), movementPage()
+    local sounds=soundPage()
+    category,catalogueCategory,wardrobeCategory,displayCategory,customCategory,locationsCategory,movementCategory=look,catalogue,wardrobe,display,custom,locations,movement
+    reactionCategory,adventureCategory,soundCategory=reactions,adventures,sounds
     catalogueFrame=catalogue
     for _,page in ipairs({wardrobe,catalogue,display,reactions,adventures,custom}) do
         addBack(page,function() ns.OpenOptions() end)
     end
     addBack(locations,function() ns.OpenDisplay() end)
+    addBack(sounds,function() ns.OpenReactions() end)
     addBack(movement,function()
         if movementReturn=="reactions" then movementReturn=nil;ns.OpenReactions()
         else ns.OpenDisplay() end
     end)
-    if Settings and Settings.RegisterCanvasLayoutCategory then
-        category = Settings.RegisterCanvasLayoutCategory(look, "Forever Mascot")
-        wardrobeCategory=Settings.RegisterCanvasLayoutSubcategory(category,wardrobe,"All colors & hats")
-        catalogueCategory=Settings.RegisterCanvasLayoutSubcategory(category,catalogue,"Mascot catalogue")
-        displayCategory=Settings.RegisterCanvasLayoutSubcategory(category,display,"Placement & display")
-        locationsCategory=Settings.RegisterCanvasLayoutSubcategory(category,locations,"Saved locations")
-        movementCategory=Settings.RegisterCanvasLayoutSubcategory(category,movement,"Walking & movement")
-        reactionCategory=Settings.RegisterCanvasLayoutSubcategory(category, reactions, "What it reacts to")
-        adventureCategory=Settings.RegisterCanvasLayoutSubcategory(category, adventures, "Mascot adventures")
-        customCategory=Settings.RegisterCanvasLayoutSubcategory(category, custom, "Custom Mascots")
-        Settings.RegisterAddOnCategory(category)
-    end
+    -- The detailed mouse path does not depend on native API availability.
+    local ok,registered=pcall(registerNativeSettings)
+    if not ok or not registered then ns.Print("Native stock settings unavailable. Use /mascot settings for the detailed mouse window.") end
 end
 
--- Preserve the native AddOns tree and controller navigation; never initiate
--- a native panel transition from our Lua when gamepad UI is on or unreadable.
--- A user can still open every registered category using Blizzard's own UI.
-local function knownMouseMode()
-    if not InputUtil or type(InputUtil.IsGamepadUIEnabled)~="function" then return false end
-    local ok,value=pcall(InputUtil.IsGamepadUIEnabled)
-    return ok and ns.Readable(value) and value==false
-end
-local function openCategory(cat,title)
-    if not cat then ns.Print("Settings are unavailable on this client.");return end
-    if knownMouseMode() and Settings and Settings.OpenToCategory then
-        Settings.OpenToCategory(cat:GetID())
-    else
-        local path="Game menu > Options > AddOns > Forever Mascot"
-        if title~="Forever Mascot" then path=path.." > "..title end
-        ns.Print("Choose "..path.." in the native menu. Use the AddOns category list to navigate.")
+local function openCategory(page,title)
+    ns.CloseOwnedMenu()
+    if not detailFrame or not page then ns.Print("Detailed settings are unavailable on this client.");return end
+    -- Never open the native Settings panel and do not attempt to change any
+    -- native focus/bindings. Internal pages switch locally even when the
+    -- user has the native gamepad UI enabled but is using a mouse.
+    if ns.fighting or (InCombatLockdown and InCombatLockdown()) then
+        ns.Print("Open detailed mascot settings outside combat.");return
     end
+    for _,p in ipairs(pages) do if p~=page and p:IsShown() then p:Hide() end end
+    detailFrame:Show()
+    page:Show();ns.UpdateOptions()
 end
 function ns.OpenCatalogue(group)
     if ns.RecheckCatalogue then ns.RecheckCatalogue() end
@@ -835,6 +1489,7 @@ function ns.OpenMovement(from)
     openCategory(movementCategory,"Walking & movement")
 end
 function ns.OpenReactions() openCategory(reactionCategory,"What it reacts to") end
+function ns.OpenSounds() openCategory(soundCategory,"Mascot sounds") end
 function ns.OpenAdventures() openCategory(adventureCategory,"Mascot adventures") end
 function ns.OpenLocations() openCategory(locationsCategory,"Saved locations") end
 function ns.OpenCustom() openCategory(customCategory,"Custom Mascots") end

@@ -113,7 +113,8 @@ function ns.CurrentCatalogueLocation()
     if (kind=="party" or kind=="raid") and instance and instance>0 and instance==math.floor(instance) then return "instance:"..instance,kind end
     return nil
 end
-local function discover()
+local function discover(quiet)
+    if ns.MascotMode()=="free" then return end
     local kind,map,instance=currentDiscoveryLocation()
     if not kind then return end
     ns.RememberDiscoveryLocation(kind=="none" and map or nil,(kind=="party" or kind=="raid") and instance or nil)
@@ -128,24 +129,28 @@ local function discover()
         end
     end
     if #found>0 then
+        if not quiet and ns.PlayMascotSound then ns.PlayMascotSound("discovery") end
         ns.Print("Mascot discovered: "..table.concat(found,", ").."! Available for all your characters.")
         if ns.UpdateOptions then ns.UpdateOptions() end
     end
 end
 local discoveryRevision = 0
-local function checkDiscovery()
+function ns.CancelDiscoveryRetry() discoveryRevision=discoveryRevision+1 end
+local function checkDiscovery(quiet)
     discoveryRevision = discoveryRevision + 1
+    if ns.MascotMode()=="free" then return end
     local revision = discoveryRevision
-    discover()
+    discover(quiet==true)
     -- Map APIs may briefly lag PLAYER_ENTERING_WORLD or zone-change events; bounded retries only.
     for _, delay in ipairs({ .8, 2.5 }) do
-        C_Timer.After(delay, function() if revision == discoveryRevision then discover() end end)
+        C_Timer.After(delay, function() if revision == discoveryRevision then discover(quiet==true) end end)
     end
 end
 
 -- The first visit since the addon was installed counts as new.
-local function onZone()
-    checkDiscovery()
+local function onZone(quiet)
+    checkDiscovery(quiet)
+    if ns.MascotMode()=="free" then return end
     local zone = GetRealZoneText()
     if not ns.Readable(zone) or type(zone) ~= "string" or zone == "" or ns.db.zones[zone] then return end
     local first = next(ns.db.zones) == nil
@@ -155,7 +160,7 @@ local function onZone()
     if ns.db.adventure then
         ns.React({ kind = "zone", rank = 2, seconds = 5, pose = "wow", title = "A new place!", line = zone })
     end
-    ns.Gain(15)
+    ns.Gain(15,quiet==true)
 end
 
 -- ---------------------------------------------------------------- death and AFK
@@ -187,6 +192,7 @@ local function setAFK(afk, quiet)
     if afk == ns.afk then return end
     ns.afk = afk
     if not afk and ns.db.afk and not quiet then
+        if ns.PlayMascotSound then ns.PlayMascotSound("wake") end
         ns.React({ kind = "afk", rank = 1, seconds = 4, pose = "wave", title = "Welcome back!" })
     end
     ns.Refresh()
@@ -215,6 +221,7 @@ local function moved()
     stoodSince = nil
     if ns.dozing then
         ns.dozing = false
+        if not ns.afk and ns.db.cozy and ns.PlayMascotSound then ns.PlayMascotSound("wake") end
         ns.Refresh()
     end
 end
@@ -404,12 +411,14 @@ local PREVIEWS = {
 
 function ns.Preview(kind)
     if kind == "stroll" then
+        if ns.StopMascotSound then ns.StopMascotSound() end
         local ok,reason=ns.StartStroll()
         if not ok then ns.Print("it can't stroll: "..(reason or "check movement settings.")) end
         return true
     end
     local p = PREVIEWS[kind]
     if not p then return false end
+    if ns.StopMascotSound then ns.StopMascotSound() end
     if ns.db.hidden then ns.Set("hidden", false) end
     if kind == "quest" then ns.figure:HandIn() end
     ns.React({ kind = "preview", preview = true, rank = 9, seconds = 6,
@@ -472,6 +481,10 @@ local HANDLERS = {
     CHALLENGE_MODE_COMPLETED = dungeonDone,
     PLAYER_REGEN_DISABLED = function()
         ns.fighting, ns.dozing, stoodSince = true, false, GetTime()
+        if ns.CloseOwnedMenu then ns.CloseOwnedMenu() end
+        if ns.StopMascotSound then ns.StopMascotSound() end
+        if ns.CloseCataloguePreview then ns.CloseCataloguePreview() end
+        if ns.CloseWardrobePreview then ns.CloseWardrobePreview() end
         ns.Refresh()
     end,
     PLAYER_REGEN_ENABLED = function()
@@ -490,6 +503,8 @@ HANDLERS.DISPLAY_SIZE_CHANGED = HANDLERS.UI_SCALE_CHANGED
 
 events:SetScript("OnEvent", function(self, event, ...)
     if event ~= "PLAYER_ENTERING_WORLD" then return HANDLERS[event](...) end
+    ns.soundReady=false
+    if ns.StopMascotSound then ns.StopMascotSound() end
     if not ns.db then start(self) else ns.ResolveCharacter() end
     ns.fighting = InCombatLockdown() and true or false
     ns.dozing, stoodSince = false, GetTime()
@@ -497,9 +512,10 @@ events:SetScript("OnEvent", function(self, event, ...)
     checkAFK(true)
     mountChanged(true)
     nearDeath = nil
-    onZone()
+    onZone(true)
     ns.CheckPastDiscoveries(false)
     ns.Restage() -- the game's own frames are in place now, for perching
+    ns.soundReady=true
 end)
 
 local COMMANDS = {

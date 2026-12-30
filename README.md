@@ -8,7 +8,7 @@ if unavailable, Nib appears instead, without changing your saved selection. Nati
 The seasonal hat is a floating badge on native models, not attached to an animated head bone; saved sprite hats/colors
 return when switching back to an illustrated mascot.
 Native emotes are used only when that model reports support; otherwise native idle and UI reaction effects are used.
-Right-click Mascot for grouped collections; use Browse Azeroth companions or /mascot catalogue for searchable paginated choices.
+Right-click Mascot for grouped collections; use Browse Azeroth companions or /mascot catalogue for searchable scrollable choices.
 Older versions may ignore new skin keys in party visits; no new message types or private information are sent.
 
 - **Reacts** to level-ups, good loot, quests, new places, achievements, bosses, dying and going AFK.
@@ -37,10 +37,10 @@ Placement & display also offers a mascot-only UI layer: Background, Low, Medium 
 Built-ins can be replaced with the current fixed spot or hidden; restoring built-in defaults keeps separately named custom
 spots. A fixed action-bar replacement won't move with later action bar changes. If an automatic anchor is unavailable,
 the mascot temporarily uses free position and reconnects when it becomes visible.
-`/mascot` opens the settings in mouse mode or prints the native navigation path in gamepad/uncertain mode; `/mascot show`, `hide`, `lock`, `unlock` and `reset` work too.
+`/mascot settings` opens the detailed mouse settings; the native AddOns page provides controller-friendly stock options; `/mascot show`, `hide`, `lock`, `unlock` and `reset` work too.
 
 Use /mascot name Luma to set a nickname and /mascot name to reset it. /mascot journal shows the latest 10 moments.
-The full native Game menu > Options > AddOns > Forever Mascot category tree and standard menus are restored in all modes to retain controller accessibility. In mouse mode /mascot and page buttons open the native pages directly. With gamepad UI enabled or its status unavailable, use the native AddOns category list and choose the page; addon navigation commands print the path rather than opening native panels programmatically. Native menus remain available; in the reported live beta17 gamepad retest no errors were observed. Main settings use categorized dropdowns for available appearance choices, per-mascot nickname and personality. Back buttons return from subpages; Mascot adventures controls journal, activity and social preferences.
+Game menu > Options > AddOns > Forever Mascot provides stock controller-friendly settings. Use the detailed mouse window with /mascot settings or the short-menu Settings action for the full catalogue, wardrobe, adventures, sound and appearance configuration. In gamepad or unknown mode the popup menus are addon-owned, with no native menu focus or input manipulation. The short-menu title can be dragged and its position is remembered; all available main choices are visible together.
 The main settings page has **Use a separate mascot for this character** (off by default).
 First enable copies account skin, color, hat, name and personality; turning it off returns to the account look without
 erasing the character's choices. Copy account appearance replaces only those five choices. XP, unlocks, adventure
@@ -75,17 +75,25 @@ This is purely a desktop-style UI figure, not a pet tame or ownership change.
 Custom choices are local, can have a per-character nickname, and advertise only ordinary Nib to party members.
 There are limits of 24 sprite packs and 24 saved model IDs. If a pack is missing, Nib appears without deleting its saved choice.
 
-Version 0.4.0-beta17 restores the full native Settings and controller-facing menus after beta16 impaired accessibility. Addon-triggered native panel transitions are avoided when gamepad UI is enabled or uncertain; the owner reported no errors in the live beta17 gamepad retest. This is beta software and does not guarantee every client UI combination will be free of taint. All 161 offline Lua 5.1 checks also passed. Beta14 external-home rectangle transit and editable waypoint routes and beta15 adjustable stroll speed, UI layering and selected-point deletion were confirmed in game.
+Public beta23 combines optional sounds, Free mode, catalogue and wardrobe previews, controller-safe owned popup menus and a compact single-page short menu. All 199 offline Lua 5.1 checks passed. The owner reported no errors during beta22 controller/navigation and menu positioning tests. Beta23 live visual results and broader client combinations remain unconfirmed.
 Beta7 startup, retroactive discoveries and persistence, loot/death/ghost, click love and one observed stroll were reported as looking good. Imported artwork, full activity coverage and two-client interactions remain pending. Sleep/yawn now display rest cues even when a native skeleton cannot animate those exact reactions; beta10 still needs live verification. New texture files may require restarting WoW rather than just /reload.
 
 It only watches and draws. It never moves your character, casts, clicks or writes in chat.
 
 Adopt Target uses the readable NPC name as the local default label when available. An existing nickname remains unchanged; re-adopt the same NPC to fill the label on older saved custom choices. Manual IDs and unreadable names retain ID labels.
 
+## Progression and Free mode
+Default Progression mode retains all normal earned discovery, XP, colors and hats. Choose Free mode from main Settings or the native short menu to select any curated mascot immediately. Earned rewards, discoveries, location evidence and journal awards pause while Free mode is active. Free mascot selections are saved separately for the account or enabled character profile; Progression uses your previous earned choice, falling back to Nib if unavailable. The earned counters remain real; colors and hats still need their actual requirements. Switching modes never grants a discovery or XP.
+In Mascot catalogue, Preview opens a temporary display inside the detailed catalogue panel. It shows the real discovery clue and lets you cycle supported animations and sprite colors/accessories, even locked ones. Native models retain their game-provided appearance; unavailable native animations use safe display fallbacks. This does not select the live mascot, share with party members, or alter progress. Close Preview, leave the page, or enter combat to cancel. Preview is unavailable during combat.
+
+## Optional mascot sounds
+The detailed Mascot sounds page has a master enable (off by default), four per-event toggles, and explicit test buttons. It uses the game's Effects (SFX) mute/volume without changing any audio settings. Real pet clicks and actual wake transitions may sound in both modes; only newly earned Progression discoveries and mascot levels trigger award sounds. Initial loading, historical credits, hidden mascot, combat, and visual previews are silent. Shared and per-event cooldowns limit repetition, and no sound is queued.
+All four OGG/Vorbis effects are brief original procedural audio, not music; no external audio, game recordings, or samples were used. The deterministic source generator is tools/build_sfx.py. Re-encode with Python 3 and an existing FFmpeg libvorbis encoder; the compressed exact reference assets are in sounds/. Original sounds and generator are provided as part of this GPL-3.0-only project, to the extent applicable rights subsist.
+Gamepad/unknown mode uses an independent owned mouse menu instead of triggering native menu lifecycle responses. The standard controller-friendly AddOns Settings entry remains accessible. Known mouse mode retains standard native popup menus. Longer nested lists scroll, while the compact main short menu fits all available choices on one page.
 ## License, artwork and source
 Copyright (C) 2026 Hyperdoot5, to the extent copyright subsists in these materials.
 Forever Mascot is distributed under the GNU General Public License, version 3 only (GPL-3.0-only). See LICENSE for the complete license and warranty disclaimer. You may modify and redistribute the covered work under those terms.
 
 The Classic Nib vector artwork is adapted from the project author's original AI-assisted desktop Nib mascot. The other Classic characters and five Original creatures are original artwork developed for this project with AI assistance. No native World of Warcraft models or game textures are redistributed. Native companion appearances are provided by the installed game client. World of Warcraft is a trademark of Blizzard Entertainment; this is an independent addon, not endorsed by Blizzard.
 
-The matching complete source archive is ForeverMascot-0.4.0-beta17-GPLv3-source.zip; source includes the Lua, editable raster artwork, and the classic vector art generator and build/test scripts. See SOURCE.md in that archive for details. The release ZIP contains runtime files only. The optional Windows importer is separate source; no executable is bundled with this addon.
+The matching complete source archive is the matching beta23 tag and corresponding source ZIP in the GitHub release; source includes the Lua, editable raster artwork, and the classic vector art generator and build/test scripts. See SOURCE.md in that archive for details. The release ZIP contains runtime files only. The optional Windows importer is separate source; no executable is bundled with this addon.

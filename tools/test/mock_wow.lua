@@ -11,7 +11,18 @@ for name in ([[SetFrameStrata SetMovable SetClampedToScreen SetDontSavePosition 
 local Widget = setmetatable({}, { __index = PLAIN })
 local function setter(name, field) Widget["Set" .. name] = function(self, ...) self[field] = { ... } end end
 setter("ColorTexture", "colorTexture"); setter("VertexColor", "tint"); setter("Size", "size"); setter("Rotation", "turn")
-function Widget.SetScript(self, name, fn) self.scripts[name] = fn end
+local function forbiddenInput(name)
+    M.inputCalls[#M.inputCalls+1]=name
+    error("Forbidden addon-side input manipulation: "..name)
+end
+function Widget.SetScript(self, name, fn)
+    if name:match("^OnGamePad") or name=="OnKeyDown" or name=="OnKeyUp" or name=="OnChar" then forbiddenInput(name) end
+    self.scripts[name] = fn
+end
+for _,name in ipairs({"EnableKeyboard","EnableGamePadButton","EnableGamePadStick","SetPropagateKeyboardInput","SetAttribute","SetBinding","SetFocus"}) do
+    local operation=name
+    Widget[operation]=function()forbiddenInput(operation)end
+end
 function Widget.SetText(self, t) self.text = t end
 function Widget.GetText(self) return self.text end
 function Widget.SetAutoFocus(self,v) self.autoFocus=v end
@@ -128,14 +139,25 @@ function Widget.GetVerticalScrollRange(self) return math.max(0,(self.scrollChild
 function Widget.SetVerticalScroll(self,v) self.verticalScroll=math.max(0,math.min(self:GetVerticalScrollRange(),v)) end
 function Widget.EnableMouseWheel(self,v) self.mouseWheel=v end
 
-function Widget.GetEffectiveScale(self) return M.uiScale or 1 end
+function Widget.SetScale(self,v) self.scale=v end
+function Widget.GetEffectiveScale(self) return (M.uiScale or 1)*(self.scale or 1) end
 function Widget.GetWidth(self) return self.size and self.size[1] or 0 end
 function Widget.GetHeight(self) return self.size and self.size[2] or 0 end
 function Widget.GetTop(self) return self.point and (self.point[5] or 0) + self:GetHeight() end
-function Widget.GetCenter(self) return M.dropX or self.point[4], M.dropY or (self.point[5] or 0) + self:GetHeight() / 2 end
+function Widget.GetCenter(self)
+    if self==UIParent then return self:GetWidth()/2,self:GetHeight()/2 end
+    if self==ForeverMascotOwnedMenu then
+        if M.menuBadCenter then return M.SECRET,M.SECRET end
+        if M.menuDropX then return M.menuDropX,M.menuDropY end
+        if self.point and self.point[3]=="BOTTOMLEFT" then return self.point[4],self.point[5] end
+        return UIParent:GetWidth()/2,UIParent:GetHeight()/2
+    end
+    return M.dropX or self.point[4], M.dropY or (self.point[5] or 0) + self:GetHeight() / 2
+end
 
 function M.New(kind, name, parent)
-    local w = setmetatable({ kind = kind, scripts = {}, events = {}, shown = true, parent = parent }, { __index = Widget })
+    local titles={ForeverMascotOptions="Forever Mascot",ForeverMascotWardrobe="All colors & hats",ForeverMascotCatalogue="Mascot catalogue",ForeverMascotDisplay="Placement & display",ForeverMascotLocations="Saved locations",ForeverMascotMovement="Walking & movement",ForeverMascotReactions="What it reacts to",ForeverMascotAdventure="Mascot adventures",ForeverMascotCustom="Custom Mascots",ForeverMascotSounds="Mascot sounds"}
+    local w = setmetatable({ kind = kind, scripts = {}, events = {}, shown = true, parent = parent, pageTitle=titles[name] }, { __index = Widget })
     M.widgets[#M.widgets + 1] = w
     if name then _G[name] = w end
     return w
@@ -146,7 +168,8 @@ M.SECRET = SECRET
 
 function M.Boot(dir, db, state)
     M.widgets, M.printed, M.timers, M.now, M.opened = {}, {}, {}, 1000, nil
-    M.dropX, M.dropY = nil, nil; M.cursorX,M.cursorY=0,0; M.uiScale=1; GetCursorPosition=function()return M.cursorX,M.cursorY end
+    M.inputCalls,M.hookCalls={},{}
+    M.dropX, M.dropY = nil, nil; M.menuDropX,M.menuDropY,M.menuBadCenter=nil,nil,false; M.cursorX,M.cursorY=0,0; M.uiScale=1; GetCursorPosition=function()return M.cursorX,M.cursorY end
     M.player = state or {}
     M.sent, M.hour, M.today, M.mail, M.free, M.zone = {}, 12, M.date or 420, false, M.player.free or 10, "Durotar"
     M.bags = M.player.bags or {}
@@ -154,6 +177,7 @@ function M.Boot(dir, db, state)
     math.randomseed(7)
     ChatFrame1, Minimap, MainActionBar, PlayerFrame, EllesmereUIUnitFrames_Player = nil, nil, nil, nil, nil
     ForeverMascotDB = db
+    ForeverMascotOwnedMenu=nil
     UIParent = M.New("Frame"); UIParent.size = { 1365, 768 }
     ChatFrame1, Minimap = M.New("Frame"), M.New("Frame")
     SlashCmdList = {}
@@ -197,6 +221,15 @@ function M.Boot(dir, db, state)
     end }
     HasNewMail = function() return M.mail end
     IsResting = function() return M.player.resting or false end
+    M.sounds,M.stopped={},{}
+    PlaySoundFile=function(path,channel)
+        local handle=#M.sounds+100
+        M.sounds[#M.sounds+1]={path=path,channel=channel,handle=handle}
+        if M.player.soundDecline then return nil end
+        if M.player.soundError then error("sound refused") end
+        return true,handle
+    end
+    StopSound=function(handle) M.stopped[#M.stopped+1]=handle end
     InCombatLockdown = function() return M.player.fighting or false end
     IsInGroup = function(kind) return M.player.group ~= nil and (kind == nil or M.player.group == "instance") end
     IsInRaid = function() return M.player.group == "raid" end
@@ -246,7 +279,17 @@ function M.Boot(dir, db, state)
         PerformEmote = noop, RegisterAddonMessagePrefix = function(p) M.prefix = p end,
         SendAddonMessage = function(prefix, text, to) M.sent[#M.sent + 1] = prefix .. " " .. to .. " " .. text end,
     }
-    hooksecurefunc = function(t, name, fn) local old = t[name]; t[name] = function(...) old(...); fn(...) end end
+    hooksecurefunc = function(t, name, fn) M.hookCalls[#M.hookCalls+1]=name; local old = t[name]; t[name] = function(...) old(...); fn(...) end end
+    SetBinding=function()forbiddenInput("SetBinding")end
+    SetOverrideBinding=function()forbiddenInput("SetOverrideBinding")end
+    SetOverrideBindingClick=function()forbiddenInput("SetOverrideBindingClick")end
+    ClearOverrideBindings=function()forbiddenInput("ClearOverrideBindings")end
+    SetCVar=function()forbiddenInput("SetCVar")end
+    SetPreferredGamepadInteractTarget=function()forbiddenInput("SetPreferredGamepadInteractTarget")end
+    HideUIPanel=function()forbiddenInput("HideUIPanel")end
+    ShowUIPanel=function()forbiddenInput("ShowUIPanel")end
+    SmartNavigation=setmetatable({}, {__index=function(_,k)return function()forbiddenInput("SmartNavigation."..tostring(k))end end})
+    C_GamePad=setmetatable({}, {__index=function(_,k)return function()forbiddenInput("C_GamePad."..tostring(k))end end})
     GetTime = function() return M.now end
     print = function(s) M.printed[#M.printed + 1] = s end
     CreateFrame = function(kind, name, parent)
@@ -276,24 +319,53 @@ function M.Boot(dir, db, state)
     ITEM_QUALITY_COLORS = { [0] = { r = .6, g = .6, b = .6 }, { r = 1, g = 1, b = 1 }, { r = .12, g = 1, b = 0 },
         { r = 0, g = .44, b = .87 }, { r = .64, g = .21, b = .93 } }
     M.settingsRegistrations,M.settingsOpens,M.nativeMenuCalls=0,0,0
-    M.nativeSettingsFrame=nil;M.nativePanels={}
+    M.nativeSettingsFrame=nil;M.nativePanels={};M.nativeControls={};M.nativeButtons={};M.nativeCategory=nil;M.nativeRegistrationCount=0
     InputUtil=M.player.missingGamepadMode and nil or {IsGamepadUIEnabled=function()
         if M.player.badGamepadMode then error("mode unavailable") end
+        if M.player.secretGamepadMode then return M.SECRET end
         return M.player.gamepadUI==true
     end}
     if M.player.missingGamepadMode then InputUtil=nil end
     Settings = {
         RegisterCanvasLayoutCategory = function(panel, name) M.settingsRegistrations=M.settingsRegistrations+1;M.nativeSettingsFrame=panel;M.nativePanels[name]=panel;return { GetID = function() return name end } end,
-        RegisterCanvasLayoutSubcategory = function(_,panel,name) M.settingsRegistrations=M.settingsRegistrations+1;M.nativePanels[name]=panel;return {GetID=function()return name end} end, RegisterAddOnCategory = noop,
+        RegisterCanvasLayoutSubcategory = function(_,panel,name) M.settingsRegistrations=M.settingsRegistrations+1;M.nativePanels[name]=panel;return {GetID=function()return name end} end,
+        RegisterVerticalLayoutCategory = function(name)
+            M.settingsRegistrations=M.settingsRegistrations+1
+            return {GetID=function()return name end,name=name,vertical=true}
+        end,
+        VarType={Boolean="boolean",Number="number"},
+        RegisterProxySetting=function(cat,var,kind,label,default,get,set)
+            assert(cat.vertical and not M.nativeControls[var])
+            local v={var=var,kind=kind,label=label,default=default,get=get,set=set};M.nativeControls[var]=v;return v
+        end,
+        CreateSliderOptions=function(lo,hi,step)
+            return {lo=lo,hi=hi,step=step,SetLabelFormatter=noop}
+        end,
+        CreateSlider=function(cat,set,opts,tooltip) assert(cat.vertical);set.options=opts;set.control="slider";return set end,
+        CreateCheckbox=function(cat,set,tooltip) assert(cat.vertical);set.control="checkbox";return set end,
+        RegisterInitializer=function(cat,init) assert(cat.vertical);M.nativeButtons[init.text]=init;return init end,
+        RegisterAddOnCategory=function(cat) M.nativeRegistrationCount=M.nativeRegistrationCount+1;M.nativeCategory=cat end,
         OpenToCategory = function(id) M.settingsOpens=M.settingsOpens+1;M.UserOpenNative(id) end,
     }
+    MinimalSliderWithSteppersMixin={Label={Right=2}}
+    if not M.player.missingNativeButton then
+        CreateSettingsButtonInitializer=function(name,text,click,tip,tags) assert(tags~=nil);return {name=name,text=text,click=click} end
+    else CreateSettingsButtonInitializer=nil end
+    if M.player.missingNativeSettings then Settings.RegisterVerticalLayoutCategory=nil end
     function M.UserOpenNative(id)
+        if M.nativeCategory and M.nativeCategory.vertical and M.nativeCategory.name==id then M.nativeOpened=id;return true end
         for k,panel in pairs(M.nativePanels) do if k~=id and panel:IsShown() then panel:Hide() end end
         local p=assert(M.nativePanels[id],"Native category missing "..id)
         p:Show();M.opened=id
     end
+    function M.UserChangeNative(var,value)
+        local control=assert(M.nativeControls[var],"Missing native control "..var)
+        assert(control.control)
+        return control.set(value)
+    end
     MenuUtil = { CreateContextMenu = function(_, build)
         M.nativeMenuCalls=M.nativeMenuCalls+1
+        assert(not (M.player.gamepadUI or M.player.missingGamepadMode or M.player.badGamepadMode or M.player.secretGamepadMode),"Native menu called while gamepad/unknown")
         M.menu = {}
         local function item(path)
             return {
@@ -305,6 +377,7 @@ function M.Boot(dir, db, state)
         end
         build(nil, item(""))
     end }
+    if M.player.missingNativeMenu then MenuUtil=nil end
     -- Every global the addon sets has to be ours.
     M.globals = {}
     setmetatable(_G, { __newindex = function(t, k, v) M.globals[k] = true; rawset(t, k, v) end })
@@ -358,4 +431,30 @@ function M.Bubble()
     local bubble = M.ns.bubble
     if not bubble.shown then return nil end
     return bubble.title.text .. (bubble.line.text ~= "" and "|" .. bubble.line.text or ""), bubble
+end
+
+-- Tests interact only with real visible owned button widgets, not callback
+-- descriptors or fabricated native menu paths.
+function M.OwnedControl(name)
+    for _,w in ipairs(M.widgets) do
+        if w.parent==ForeverMascotOwnedMenu and w.ownedControl==name and w:IsVisible() then return w end
+    end
+end
+function M.OwnedRow(name)
+    for _=1,80 do
+        for _,w in ipairs(M.widgets) do
+            if w.parent==ForeverMascotOwnedMenu and w.menuLabel==name and w:IsVisible() then return w end
+        end
+        local nextButton=M.OwnedControl("Next")
+        if not nextButton or not nextButton.enabled then return nil end
+        nextButton.scripts.OnClick(nextButton)
+    end
+    error("Owned menu did not reach a bounded end")
+end
+function M.ClickOwnedPath(...)
+    for _,name in ipairs({...}) do
+        local row=assert(M.OwnedRow(name),"Missing visible owned menu row: "..name)
+        assert(row.enabled,"Disabled owned menu row: "..name)
+        row.scripts.OnClick(row)
+    end
 end
